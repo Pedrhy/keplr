@@ -1,0 +1,27 @@
+# Build & Cargo artifacts
+/build/
+/rust_core/target/
+/dist/
+/dist-portable/
+/dist-installer/
+
+# Third-party binary SDKs (fetched via scripts/setup_deps.ps1)
+/third_party/
+
+# IDE, OS & local user files
+.vscode/
+.vs/
+*.user
+*.suo
+*.log
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store
+
+# Runtime data & local test artifacts
+settings.json
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+portable.flag

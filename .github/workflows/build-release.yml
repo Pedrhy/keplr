@@ -1,0 +1,97 @@
+name: Build and Release Keplr
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust_core/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust_core/Cargo.lock') }}
+
+      - name: Install Qt 6 (MSVC 2022 x64)
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          host: "windows"
+          target: "desktop"
+          arch: "win64_msvc2022_64"
+          modules: "qtshadertools"
+          install-deps: "false"
+
+      - name: Fetch libmpv Windows SDK
+        shell: pwsh
+        run: |
+          .\scripts\setup_deps.ps1
+
+      - name: Run Rust unit tests
+        shell: pwsh
+        run: |
+          cargo test --manifest-path rust_core/Cargo.toml --release
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: |
+          choco install innosetup -y
+
+      - name: Build Keplr Portable ZIP & Setup Installer
+        shell: pwsh
+        run: |
+          .\scripts\build_installer.ps1
+
+      - name: Run Qt GUI & Integration Tests
+        shell: pwsh
+        env:
+          QT_PLUGIN_PATH: ${{ env.Qt6_DIR }}\plugins
+        run: |
+          $vcvars = "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          $env:PATH = "${{ env.Qt6_DIR }}\bin;$PWD\build;$env:PATH"
+          cmd /c "call `"$vcvars`" && cmake --build build --target keplr_gui_tests --parallel"
+          .\build\keplr_gui_tests.exe -o "test-results.txt,txt"
+
+      - name: Code Signing Hook (SignPath Placeholder)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          Write-Host "Unsigned early build. Plug SignPath / Azure Trusted Signing here once certificate is enrolled."
+
+      - name: Upload Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: keplr-windows-x64
+          path: |
+            dist/Keplr-Portable-win64.zip
+            dist/Keplr-Setup-win64.exe
+            dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/Keplr-Portable-win64.zip
+            dist/Keplr-Setup-win64.exe
+            dist/SHA256SUMS.txt
+          generate_release_notes: true
