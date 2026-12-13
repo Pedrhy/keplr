@@ -14,8 +14,11 @@ jobs:
     runs-on: windows-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256 compatible)
+        shell: pwsh
+        run: |
+          $repoUrl = "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git clone --depth 1 --branch "${{ github.ref_name }}" "$repoUrl" .
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
