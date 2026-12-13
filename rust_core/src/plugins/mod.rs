@@ -74,84 +74,14 @@ impl PluginManager {
             themes,
             plugins: Arc::new(RwLock::new(HashMap::new())),
         };
-        mgr.ensure_builtin_reference_plugins();
+        mgr.sync_bundled_dropin_plugins();
         let _ = mgr.discover_and_load();
         mgr
     }
 
-    fn ensure_builtin_reference_plugins(&self) {
-        // 1. Cyberglass Theme Pack Plugin
-        let cyber_dir = self.plugins_dir.join("keplr.theme.cyberglass");
-        if !cyber_dir.exists() {
-            let _ = fs::create_dir_all(&cyber_dir);
-            let manifest = serde_json::json!({
-                "id": "keplr.theme.cyberglass",
-                "name": "Cyberglass Neon Theme Pack",
-                "version": "1.0.0",
-                "minAppVersion": "1.0.0",
-                "author": "Keplr Core",
-                "description": "Adds a translucent neon teal & violet theme into the Theme Engine via sandboxed ui.theme permission.",
-                "category": "themes",
-                "permissions": ["ui.theme"],
-                "dependencies": [],
-                "defaultConfig": { "autoActivate": false },
-                "themePayload": {
-                    "id": "plugin-cyberglass",
-                    "name": "Cyberglass Neon (Plugin)",
-                    "kind": "glass-dark",
-                    "isLight": false,
-                    "glassEnabled": true,
-                    "panelOpacity": 0.78,
-                    "blurIntensity": 26,
-                    "cornerRadius": 12,
-                    "bgBase": "#070B12",
-                    "bgElevated": "#0D1422",
-                    "bgSurface": "#131D30",
-                    "bgHover": "#1B2942",
-                    "border": "#243554",
-                    "textPrimary": "#F0FDFA",
-                    "textSecondary": "#99B5CC",
-                    "textMuted": "#5E7994",
-                    "accentPrimary": "#00E5FF",
-                    "accentSecondary": "#C084FC",
-                    "gradientStart": "#00E5FF",
-                    "gradientEnd": "#C084FC",
-                    "gradientAngle": 135,
-                    "useGradient": true,
-                    "danger": "#FB7185",
-                    "success": "#34D399",
-                    "warning": "#FBBF24"
-                }
-            });
-            let _ = fs::write(
-                cyber_dir.join("manifest.json"),
-                serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-            );
-        }
-
-        // 2. Local Sidecar Subtitle Discovery & Helper Plugin
-        let sub_dir = self.plugins_dir.join("keplr.subtitles.sidecar");
-        if !sub_dir.exists() {
-            let _ = fs::create_dir_all(&sub_dir);
-            let manifest = serde_json::json!({
-                "id": "keplr.subtitles.sidecar",
-                "name": "Smart Subtitle Matcher",
-                "version": "1.0.0",
-                "minAppVersion": "1.0.0",
-                "author": "Keplr Core",
-                "description": "Scans media folders and Subtitles/ subdirectories for matching SRT/ASS/VTT files with language tags.",
-                "category": "subtitles",
-                "permissions": ["subtitles.provide", "player.read"],
-                "dependencies": [],
-                "defaultConfig": { "searchSubfolders": true, "preferredLang": "en" }
-            });
-            let _ = fs::write(
-                sub_dir.join("manifest.json"),
-                serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-            );
-        }
-
-        // Sync any standalone drop-in plugins bundled alongside keplr.exe (<exe_dir>/plugins/)
+    fn sync_bundled_dropin_plugins(&self) {
+        // Optional drop-in plugins placed by the user alongside keplr.exe (<exe_dir>/plugins/);
+        // official releases ship with zero preinstalled plugins.
         if let Ok(exe) = std::env::current_exe() {
             if let Some(exe_dir) = exe.parent() {
                 let bundled_dir = exe_dir.join("plugins");

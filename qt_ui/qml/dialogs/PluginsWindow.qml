@@ -104,7 +104,34 @@ Window {
             wrapMode: Text.Wrap
         }
 
+        Item {
+            visible: win.plugins.length === 0
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Column {
+                anchors.centerIn: parent
+                width: Math.min(parent.width - 40, 480)
+                spacing: 8
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "No plugins installed"
+                    color: KeplrTheme.textPrimary
+                    font.pixelSize: 15
+                    font.bold: true
+                }
+                Text {
+                    width: parent.width
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    text: "Keplr ships clean with zero preinstalled plugins. Click '+ Install Plugin (.keplr-plugin / .zip)', '+ Folder', or drop a .keplr-plugin file onto the player window to add one."
+                    color: KeplrTheme.textSecondary
+                    font.pixelSize: 12
+                }
+            }
+        }
+
         ListView {
+            visible: win.plugins.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

@@ -1814,7 +1814,8 @@ private slots:
         QVERIFY(waitUntil([&]() { return mockThread.port.load() != 0; }, 2000));
         const quint16 port = mockThread.port.load();
 
-        // Install standalone Jellyfin plugin package (.keplr-plugin zip archive) dynamically at runtime!
+        // Confirm Keplr starts clean with zero preinstalled plugins, then install standalone Jellyfin .keplr-plugin archive!
+        QVERIFY(m_backend->plugins().isEmpty());
         const QString srcPluginDir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/plugins/keplr.streaming.jellyfin");
         QVERIFY(QFile::exists(srcPluginDir + QStringLiteral("/manifest.json")));
         const QString archivePath = m_tempDataDir.path() + QStringLiteral("/keplr-jellyfin.keplr-plugin");

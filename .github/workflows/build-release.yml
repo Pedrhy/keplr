@@ -97,9 +97,27 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          name: "Keplr ${{ github.ref_name }} — Standalone Plugin Edition"
+          make_latest: true
+          body: |
+            ## Keplr ${{ github.ref_name }} (Windows x64)
+
+            Native Windows desktop media player powered by **Rust**, **Qt 6 Quick (QML)**, **libmpv**, **FFmpeg**, and **SQLite** — now with a **drop-in standalone plugin runtime** and self-contained MSVC runtime DLLs (runs out of the box on clean Windows 10/11 and Windows Sandbox).
+
+            ### Downloads
+            - **`Keplr-Setup-win64.exe`** — Standard Windows installer (adds Start Menu/Desktop shortcuts, Windows *"Open with"* & Default Apps integration; stores user data in `%APPDATA%\Keplr`).
+            - **`Keplr-Portable-win64.zip`** — Extract-and-run portable archive (stores all settings, playlists, and plugins beside `keplr.exe` inside `./data/`).
+            - **`keplr-jellyfin.keplr-plugin`** — Optional standalone **Jellyfin Client** plugin (Keplr ships clean with **zero preinstalled plugins**). Install it via **Plugins → + Install Plugin** or drag-and-drop the `.keplr-plugin` file onto Keplr.
+
+            ### Highlights in This Release
+            - **Standalone Drop-In Plugin Architecture**: Install `.keplr-plugin` / `.zip` packages or unpacked plugin folders with granular sandboxed permissions, dynamic QML workspaces (`entryQml`) and video overlays (`overlayQml`), non-blocking async HTTP, and background theme audio.
+            - **Jellyfin Plugin (`keplr-jellyfin.keplr-plugin`)**: Library browsing, Resume / Next Up / Latest, quality/audio/external-subtitle selection, **Intro Skipper** overlay, **Theme Music** playback, `/Sessions/Playing` sync, and **← Back to Jellyfin** controls during native `libmpv` playback.
+            - **Self-Contained Runtime**: Bundles MSVC C++ runtime DLLs (`vcruntime140*`, `msvcp140*`, `concrt140.dll`) alongside Qt 6 and `libmpv-2.dll`.
+            - **Zero Preinstalled Plugins**: Clean media player out of the box; install only the plugins you want.
+
+            > **SmartScreen Note:** Early builds are unsigned; verify checksums against `SHA256SUMS.txt` and click **More info → Run anyway** if prompted.
           files: |
             dist/Keplr-Portable-win64.zip
             dist/Keplr-Setup-win64.exe
             dist/keplr-jellyfin.keplr-plugin
             dist/SHA256SUMS.txt
-          generate_release_notes: true

@@ -837,11 +837,19 @@ ApplicationWindow {
                         visible: !mainWin.isPipMode
                         hoverEnabled: true
                         acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        property real lastMoveX: -1
+                        property real lastMoveY: -1
                         cursorShape: (!mainWin.shouldShowOverlayControls && Boolean(keplr.playback.hasMedia))
                             ? Qt.BlankCursor
                             : Qt.ArrowCursor
 
-                        onPositionChanged: mainWin.wakeControls()
+                        onPositionChanged: function(mouse) {
+                            if (lastMoveX < 0 || Math.abs(mouse.x - lastMoveX) >= 2 || Math.abs(mouse.y - lastMoveY) >= 2) {
+                                lastMoveX = mouse.x
+                                lastMoveY = mouse.y
+                                mainWin.wakeControls()
+                            }
+                        }
                         onEntered: mainWin.wakeControls()
                         onClicked: function(mouse) {
                             rootFocusItem.forceActiveFocus()
@@ -988,6 +996,15 @@ ApplicationWindow {
                                 if (low.endsWith(".m3u") || low.endsWith(".m3u8") || low.endsWith(".pls") || low.endsWith(".xspf")) {
                                     keplr.invoke("playlist.importFile", { filePath: p })
                                     keplr.playlistVisible = true
+                                } else if (low.endsWith(".keplr-plugin")) {
+                                    var inst = keplr.installPluginArchive(p)
+                                    if (inst.ok && inst.data && inst.data.manifest) {
+                                        keplr.showToast("Installed plugin: " + inst.data.manifest.name)
+                                        pluginsWin.show()
+                                        pluginsWin.raise()
+                                    } else {
+                                        keplr.showToast(inst.error || "Plugin install failed")
+                                    }
                                 } else {
                                     keplr.loadFile(p)
                                 }

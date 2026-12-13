@@ -275,13 +275,34 @@ fn test_settings_themes_shortcuts_equalizer_and_plugins() {
     let af = build_mpv_equalizer_af(&eq);
     assert!(af.starts_with("lavfi=[equalizer=f=31"));
 
+    let mut sample_theme = tl.active_theme();
+    sample_theme.id = "plugin-cyberglass".into();
+    sample_theme.name = "Cyberglass Neon (Plugin)".into();
     let db = Database::open(&dir.join("plug.db")).unwrap();
     let pm = PluginManager::initialize(&dir.join("plugins"), db, tl);
     assert!(semver_gte("1.2.0", "1.0.0"));
     assert!(!semver_gte("0.9.0", "1.0.0"));
-    let list = pm.list();
-    assert!(list.iter().any(|p| p.manifest.id == "keplr.theme.cyberglass"));
-    // Verify permission isolation: enabling cyberglass without ui.theme logs block error
+    // Fresh player starts clean with zero preinstalled plugins
+    assert!(pm.list().is_empty());
+
+    // Verify theme plugin installation & ui.theme permission isolation
+    let theme_src = dir.join("theme_src");
+    std::fs::create_dir_all(&theme_src).unwrap();
+    std::fs::write(
+        theme_src.join("manifest.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "id": "keplr.theme.cyberglass",
+            "name": "Cyberglass Neon Theme Pack",
+            "version": "1.0.0",
+            "minAppVersion": "1.0.0",
+            "author": "Keplr Community",
+            "description": "Theme pack plugin test",
+            "category": "themes",
+            "permissions": ["ui.theme"],
+            "themePayload": sample_theme
+        })).unwrap(),
+    ).unwrap();
+    pm.install_folder(&theme_src).unwrap();
     let info = pm.set_enabled("keplr.theme.cyberglass", true).unwrap();
     assert!(info.last_error.contains("missing 'ui.theme'"));
     let info2 = pm.set_permission("keplr.theme.cyberglass", "ui.theme", true).unwrap();
