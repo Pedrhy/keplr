@@ -687,6 +687,115 @@ fn dispatch_invoke(core: &Arc<AppCore>, method: &str, args: Value) -> anyhow::Re
             args.get("config").cloned().unwrap_or(json!({})),
         )?)?),
 
+        // --- Jellyfin Plugin RPC ---
+        "jellyfin.status" => Ok(crate::plugins::jellyfin::plugin_status(&core.plugins)),
+        "jellyfin.enableAndGrant" => {
+            use crate::plugins::jellyfin::{plugin_status, JELLYFIN_PLUGIN_ID};
+            let _ = core.plugins.set_permission(JELLYFIN_PLUGIN_ID, "network.http", true);
+            let _ = core.plugins.set_permission(JELLYFIN_PLUGIN_ID, "streaming.provide", true);
+            let _ = core.plugins.set_permission(JELLYFIN_PLUGIN_ID, "subtitles.provide", true);
+            core.plugins.set_enabled(JELLYFIN_PLUGIN_ID, true)?;
+            Ok(plugin_status(&core.plugins))
+        }
+        "jellyfin.setPreferredBitrate" => {
+            let mbps = i64_arg("mbps").unwrap_or(0).max(0);
+            core.plugins.merge_config(
+                crate::plugins::jellyfin::JELLYFIN_PLUGIN_ID,
+                json!({ "preferredBitrateMbps": mbps }),
+            )?;
+            Ok(crate::plugins::jellyfin::plugin_status(&core.plugins))
+        }
+        "jellyfin.testServer" => {
+            let pm = core.plugins.clone();
+            let srv = str_arg("serverUrl");
+            core.rt.block_on(async move { crate::plugins::jellyfin::test_server(&pm, &srv).await })
+        }
+        "jellyfin.login" => {
+            let pm = core.plugins.clone();
+            let srv = str_arg("serverUrl");
+            let user = str_arg("username");
+            let pass = str_arg("password");
+            core.rt.block_on(async move { crate::plugins::jellyfin::login(&pm, &srv, &user, &pass).await })
+        }
+        "jellyfin.quickConnectStart" => {
+            let pm = core.plugins.clone();
+            let srv = str_arg("serverUrl");
+            core.rt.block_on(async move { crate::plugins::jellyfin::quick_connect_start(&pm, &srv).await })
+        }
+        "jellyfin.quickConnectCheck" => {
+            let pm = core.plugins.clone();
+            let srv = str_arg("serverUrl");
+            let sec = str_arg("secret");
+            core.rt.block_on(async move { crate::plugins::jellyfin::quick_connect_check(&pm, &srv, &sec).await })
+        }
+        "jellyfin.logout" => {
+            let pm = core.plugins.clone();
+            core.rt.block_on(async move { crate::plugins::jellyfin::logout(&pm).await })
+        }
+        "jellyfin.home" => {
+            let pm = core.plugins.clone();
+            core.rt.block_on(async move { crate::plugins::jellyfin::home(&pm).await })
+        }
+        "jellyfin.items" => {
+            let pm = core.plugins.clone();
+            let parent_id = str_arg("parentId");
+            let search = str_arg("search");
+            let filter = str_arg("filter");
+            let sort_by = str_arg("sortBy");
+            let limit = i64_arg("limit").unwrap_or(60);
+            let start_idx = i64_arg("startIndex").unwrap_or(0);
+            core.rt.block_on(async move {
+                crate::plugins::jellyfin::library_items(&pm, &parent_id, &search, &filter, &sort_by, limit, start_idx).await
+            })
+        }
+        "jellyfin.itemDetails" => {
+            let pm = core.plugins.clone();
+            let item_id = str_arg("itemId");
+            core.rt.block_on(async move { crate::plugins::jellyfin::item_details(&pm, &item_id).await })
+        }
+        "jellyfin.episodes" => {
+            let pm = core.plugins.clone();
+            let series_id = str_arg("seriesId");
+            let season_id = str_arg("seasonId");
+            core.rt.block_on(async move { crate::plugins::jellyfin::episodes(&pm, &series_id, &season_id).await })
+        }
+        "jellyfin.buildPlaybackPlan" => {
+            let pm = core.plugins.clone();
+            let item_id = str_arg("itemId");
+            let audio_idx = i64_arg("audioStreamIndex").unwrap_or(-1);
+            let sub_idx = i64_arg("subtitleStreamIndex").unwrap_or(-1);
+            let bitrate = i64_arg("maxBitrateMbps").unwrap_or(0);
+            let from_start = bool_arg("fromStart").unwrap_or(false);
+            core.rt.block_on(async move {
+                crate::plugins::jellyfin::build_playback_plan(&pm, &item_id, audio_idx, sub_idx, bitrate, from_start).await
+            })
+        }
+        "jellyfin.toggleFavorite" => {
+            let pm = core.plugins.clone();
+            let item_id = str_arg("itemId");
+            let fav = bool_arg("favorite").unwrap_or(true);
+            core.rt.block_on(async move { crate::plugins::jellyfin::toggle_favorite(&pm, &item_id, fav).await })
+        }
+        "jellyfin.togglePlayed" => {
+            let pm = core.plugins.clone();
+            let item_id = str_arg("itemId");
+            let played = bool_arg("played").unwrap_or(true);
+            core.rt.block_on(async move { crate::plugins::jellyfin::toggle_played(&pm, &item_id, played).await })
+        }
+        "jellyfin.reportSession" => {
+            let pm = core.plugins.clone();
+            let action = str_arg("action");
+            let item_id = str_arg("itemId");
+            let ms_id = str_arg("mediaSourceId");
+            let ps_id = str_arg("playSessionId");
+            let play_method = str_arg("playMethod");
+            let pos_sec = f64_arg("positionSec").unwrap_or(0.0);
+            let paused = bool_arg("isPaused").unwrap_or(false);
+            core.rt.block_on(async move {
+                crate::plugins::jellyfin::report_session(&pm, &action, &item_id, &ms_id, &ps_id, &play_method, pos_sec, paused).await
+            })
+        }
+
         // --- Updates & App Info ---
         "updates.check" => {
             let upd = core.updates.clone();

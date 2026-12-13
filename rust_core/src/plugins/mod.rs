@@ -1,3 +1,5 @@
+pub mod jellyfin;
+
 use crate::database::Database;
 use crate::themes::{ThemeAndLayoutManager, ThemeDefinition};
 use anyhow::Result;
@@ -146,6 +148,37 @@ impl PluginManager {
                 serde_json::to_string_pretty(&manifest).unwrap_or_default(),
             );
         }
+
+        // 3. Jellyfin Media Server Native Integration Plugin
+        let jf_dir = self.plugins_dir.join(jellyfin::JELLYFIN_PLUGIN_ID);
+        if !jf_dir.exists() {
+            let _ = fs::create_dir_all(&jf_dir);
+            let manifest = serde_json::json!({
+                "id": jellyfin::JELLYFIN_PLUGIN_ID,
+                "name": "Jellyfin Media Server",
+                "version": "1.0.0",
+                "minAppVersion": "1.0.0",
+                "author": "Keplr Core",
+                "description": "Browse Jellyfin libraries, Continue Watching, Next Up, and Seasons inside Keplr while playing streams natively through libmpv.",
+                "category": "streaming",
+                "permissions": ["network.http", "streaming.provide", "subtitles.provide"],
+                "dependencies": [],
+                "entryPoint": "jellyfin",
+                "defaultConfig": {
+                    "serverUrl": "",
+                    "serverName": "",
+                    "userId": "",
+                    "username": "",
+                    "accessToken": "",
+                    "deviceId": "",
+                    "preferredBitrateMbps": 0
+                }
+            });
+            let _ = fs::write(
+                jf_dir.join("manifest.json"),
+                serde_json::to_string_pretty(&manifest).unwrap_or_default(),
+            );
+        }
     }
 
     pub fn discover_and_load(&self) -> Result<Vec<PluginInfo>> {
@@ -261,6 +294,19 @@ impl PluginManager {
         info.last_error.clear();
         let granted: HashSet<&str> = info.granted_permissions.iter().map(String::as_str).collect();
 
+        if info.manifest.id == jellyfin::JELLYFIN_PLUGIN_ID {
+            let mut missing = Vec::new();
+            for req_perm in ["network.http", "streaming.provide"] {
+                if !granted.contains(req_perm) {
+                    missing.push(req_perm);
+                }
+            }
+            if !missing.is_empty() {
+                info.last_error = format!("Blocked: missing '{}' permission", missing.join("', '"));
+                return;
+            }
+        }
+
         if let Some(ref theme) = info.manifest.theme_payload {
             if !granted.contains("ui.theme") {
                 info.last_error = "Blocked: missing 'ui.theme' permission".into();
@@ -339,6 +385,45 @@ impl PluginManager {
                 .get_mut(plugin_id)
                 .ok_or_else(|| anyhow::anyhow!("Plugin not found: {plugin_id}"))?;
             info.config = config;
+            info.clone()
+        };
+        self.persist_state(&updated)?;
+        Ok(updated)
+    }
+
+    pub fn get_plugin(&self, plugin_id: &str) -> Option<PluginInfo> {
+        self.plugins.read().ok().and_then(|g| g.get(plugin_id).cloned())
+    }
+
+    pub fn require_active(&self, plugin_id: &str, required: &[&str]) -> Result<Value> {
+        let g = self.plugins.read().map_err(|_| anyhow::anyhow!("Lock poisoned"))?;
+        let info = g
+            .get(plugin_id)
+            .ok_or_else(|| anyhow::anyhow!("Plugin not found: {plugin_id}"))?;
+        if !info.enabled {
+            anyhow::bail!("Plugin '{}' is disabled. Enable it in Plugin Manager.", info.manifest.name);
+        }
+        for req in required {
+            if !info.granted_permissions.iter().any(|p| p == req) {
+                anyhow::bail!("Plugin '{}' lacks required '{}' permission.", info.manifest.name, req);
+            }
+        }
+        Ok(info.config.clone())
+    }
+
+    pub fn merge_config(&self, plugin_id: &str, patch: Value) -> Result<PluginInfo> {
+        let updated = {
+            let mut g = self.plugins.write().map_err(|_| anyhow::anyhow!("Lock poisoned"))?;
+            let info = g
+                .get_mut(plugin_id)
+                .ok_or_else(|| anyhow::anyhow!("Plugin not found: {plugin_id}"))?;
+            if let (Some(base), Some(p)) = (info.config.as_object_mut(), patch.as_object()) {
+                for (k, v) in p {
+                    base.insert(k.clone(), v.clone());
+                }
+            } else {
+                info.config = patch;
+            }
             info.clone()
         };
         self.persist_state(&updated)?;

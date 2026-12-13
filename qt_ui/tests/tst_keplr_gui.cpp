@@ -24,7 +24,11 @@ Q_IMPORT_QML_PLUGIN(KeplrUIPlugin)
 #include <QQuickWindow>
 #include <QSettings>
 #include <QSurfaceFormat>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QThread>
+#include <atomic>
 #include <QTextStream>
 #include <QtTest/QtTest>
 #include <memory>
@@ -1659,6 +1663,154 @@ private slots:
             return !m_backend->settings().value(QStringLiteral("playback.showRemainingTime")).toBool()
                 && durLbl->property("text").toString() == QStringLiteral("00:20");
         }, 1500));
+    }
+
+    void test22_jellyfinPluginNativePlayback() {
+        // Run mock Jellyfin HTTP server on a dedicated thread so synchronous FFI reqwest calls never deadlock Qt's event loop
+        class MockJellyfinThread : public QThread {
+        public:
+            explicit MockJellyfinThread(const QString& videoPath) : m_videoPath(videoPath) {}
+            ~MockJellyfinThread() override { quit(); wait(2000); }
+            std::atomic<quint16> port{0};
+            std::atomic<bool> sessionStarted{false};
+        protected:
+            void run() override {
+                QTcpServer mockServer;
+                if (!mockServer.listen(QHostAddress::LocalHost, 0)) return;
+                port.store(mockServer.serverPort());
+                QObject::connect(&mockServer, &QTcpServer::newConnection, &mockServer, [&]() {
+                    while (QTcpSocket* sock = mockServer.nextPendingConnection()) {
+                        QObject::connect(sock, &QTcpSocket::readyRead, sock, [&, sock]() {
+                            const QByteArray req = sock->readAll();
+                            const int sp1 = req.indexOf(' ');
+                            const int sp2 = req.indexOf(' ', sp1 + 1);
+                            if (sp1 <= 0 || sp2 <= sp1) return;
+                            const QByteArray method = req.left(sp1);
+                            const QByteArray target = req.mid(sp1 + 1, sp2 - sp1 - 1);
+                            const QByteArray path = target.contains('?') ? target.left(target.indexOf('?')) : target;
+
+                            auto sendJsonResp = [&](const QByteArray& jsonBody) {
+                                QByteArray hdr = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                                    + QByteArray::number(jsonBody.size()) + "\r\nConnection: close\r\n\r\n";
+                                sock->write(hdr + jsonBody);
+                                sock->flush();
+                                sock->disconnectFromHost();
+                            };
+
+                            if (path == "/System/Info/Public") {
+                                sendJsonResp(R"({"ServerName":"Keplr Mock Jellyfin","Version":"10.10.0"})");
+                            } else if (path == "/QuickConnect/Enabled") {
+                                sendJsonResp("true");
+                            } else if (path == "/Users/AuthenticateByName" && method == "POST") {
+                                sendJsonResp(R"({"AccessToken":"jf-mock-tok","User":{"Id":"user-1","Name":"alice"}})");
+                            } else if (path == "/Users/user-1/Views") {
+                                sendJsonResp(R"({"Items":[{"Id":"lib-1","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies"}]})");
+                            } else if (path == "/Users/user-1/Items/Resume" || path == "/Shows/NextUp") {
+                                sendJsonResp(R"({"Items":[]})");
+                            } else if (path == "/Users/user-1/Items/Latest") {
+                                sendJsonResp(R"([{"Id":"mov-1","Name":"Cosmic Horizon","Type":"Movie","ProductionYear":2025,"RunTimeTicks":200000000}])");
+                            } else if (path == "/Users/user-1/Items/mov-1" || path == "/Items/mov-1/PlaybackInfo") {
+                                sendJsonResp(R"({"Id":"mov-1","Name":"Cosmic Horizon","Type":"Movie","ProductionYear":2025,"RunTimeTicks":200000000,"MediaSources":[{"Id":"ms-1","Container":"mp4","MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264","Width":1280,"Height":720},{"Index":1,"Type":"Audio","Codec":"aac","Language":"eng","IsDefault":true},{"Index":2,"Type":"Subtitle","Codec":"srt","Language":"eng","DisplayTitle":"English SRT","IsExternal":true}]}]})");
+                            } else if (path == "/Sessions/Playing") {
+                                sessionStarted.store(true);
+                                sendJsonResp("{}");
+                            } else if (path == "/Sessions/Playing/Progress" || path == "/Sessions/Playing/Stopped") {
+                                sendJsonResp("{}");
+                            } else if (path == "/Videos/mov-1/ms-1/Subtitles/2/0/Stream.srt") {
+                                const QByteArray srt = "1\r\n00:00:00,000 --> 00:00:10,000\r\nJellyfin External Subtitle Active\r\n";
+                                sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: "
+                                    + QByteArray::number(srt.size()) + "\r\nConnection: close\r\n\r\n" + srt);
+                                sock->flush();
+                                sock->disconnectFromHost();
+                            } else if (path == "/Videos/mov-1/stream") {
+                                QFile f(m_videoPath);
+                                if (f.open(QIODevice::ReadOnly)) {
+                                    const QByteArray vid = f.readAll();
+                                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: none\r\nContent-Length: "
+                                        + QByteArray::number(vid.size()) + "\r\nConnection: close\r\n\r\n" + vid);
+                                } else {
+                                    sock->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                                }
+                                sock->flush();
+                                sock->disconnectFromHost();
+                            } else {
+                                sock->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                                sock->flush();
+                                sock->disconnectFromHost();
+                            }
+                        });
+                    }
+                });
+                exec();
+            }
+            QString m_videoPath;
+        };
+
+        MockJellyfinThread mockThread(m_video20s);
+        mockThread.start();
+        QVERIFY(waitUntil([&]() { return mockThread.port.load() != 0; }, 2000));
+        const quint16 port = mockThread.port.load();
+
+        // Reset to stopped empty state and open Jellyfin directly inside Keplr
+        m_backend->stop();
+        m_backend->setInterfaceMode(QStringLiteral("standard"));
+        QTest::qWait(200);
+
+        QQuickItem* emptyJfBtn = findItemByName(m_win, QStringLiteral("emptyJellyfinBtn"));
+        QQuickItem* jfWork = findItemByName(m_win, QStringLiteral("jellyfinWorkspace"));
+        QVERIFY(emptyJfBtn && jfWork);
+        QVERIFY(waitUntil([&]() { return emptyJfBtn->isVisible(); }, 1500));
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(emptyJfBtn));
+        QQuickItem* grantBtn = nullptr;
+        QVERIFY(waitUntil([&]() {
+            grantBtn = findItemByName(jfWork, QStringLiteral("jellyfinEnableGrantBtn"));
+            return jfWork->property("workspaceOpen").toBool() && jfWork->isVisible() && grantBtn && grantBtn->isVisible();
+        }, 2000));
+        QTest::qWait(80);
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(grantBtn));
+
+        QQuickItem* srvField = findItemByName(jfWork, QStringLiteral("jellyfinServerField"));
+        QQuickItem* usrField = findItemByName(jfWork, QStringLiteral("jellyfinUserField"));
+        QQuickItem* signInBtn = findItemByName(jfWork, QStringLiteral("jellyfinSignInBtn"));
+        QVERIFY(waitUntil([&]() { return srvField && srvField->isVisible(); }, 2000));
+        srvField->setProperty("text", QStringLiteral("http://127.0.0.1:%1").arg(port));
+        usrField->setProperty("text", QStringLiteral("alice"));
+        QTest::qWait(80);
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(signInBtn));
+
+        // Verify Home loads Latest Media -> click movie -> open Details -> select SRT subtitle -> Play in Keplr!
+        QQuickItem* latestCard = nullptr;
+        QVERIFY(waitUntil([&]() {
+            latestCard = findItemByName(jfWork, QStringLiteral("jellyfinLatestCard_0"));
+            return latestCard && latestCard->isVisible();
+        }, 4000));
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(latestCard));
+
+        QQuickItem* playBtn = nullptr;
+        QVERIFY(waitUntil([&]() {
+            playBtn = findItemByName(jfWork, QStringLiteral("jellyfinPlayBtn"));
+            return playBtn && playBtn->isVisible();
+        }, 3000));
+        jfWork->setProperty("selectedSubIdx", 2);
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(playBtn));
+
+        // Confirm Jellyfin workspace closes and native libmpv plays the HTTP Jellyfin stream + external sub + session report
+        QVERIFY(waitUntil([&]() {
+            const auto pb = m_backend->playback();
+            return !jfWork->property("workspaceOpen").toBool()
+                && pb.value(QStringLiteral("hasMedia")).toBool()
+                && pb.value(QStringLiteral("playing")).toBool()
+                && pb.value(QStringLiteral("duration")).toDouble() >= 19.0
+                && pb.value(QStringLiteral("mediaTitle")).toString() == QStringLiteral("Cosmic Horizon (2025)");
+        }, 8000));
+        QVERIFY(waitUntil([&]() { return mockThread.sessionStarted.load(); }, 4000));
+        QVERIFY(waitUntil([&]() {
+            return m_backend->playback().value(QStringLiteral("subtitleTracks")).toList().size() >= 1;
+        }, 4000));
+
+        m_backend->stop();
+        mockThread.quit();
+        mockThread.wait(2000);
     }
 };
 

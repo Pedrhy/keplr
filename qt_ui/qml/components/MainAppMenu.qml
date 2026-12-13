@@ -12,6 +12,7 @@ KeplrMenu {
     signal openMediaInfoRequested()
     signal openClipStudioRequested()
     signal openIptvRequested()
+    signal openJellyfinRequested()
     signal openLibraryRequested()
     signal openAudioEqRequested()
     signal openPluginsRequested()
@@ -115,6 +116,7 @@ KeplrMenu {
         KeplrMenuItem { text: "Playback Telemetry HUD"; onTriggered: root.toggleStatsRequested() }
         KeplrMenuSeparator {}
         KeplrMenuItem { text: "Clipping & Recording Studio…"; onTriggered: root.openClipStudioRequested() }
+        KeplrMenuItem { text: "Jellyfin Media Server…"; shortcutText: "Ctrl+J"; onTriggered: root.openJellyfinRequested() }
         KeplrMenuItem { text: "IPTV & EPG Guide…"; onTriggered: root.openIptvRequested() }
         KeplrMenuItem { text: "Media Library…"; onTriggered: root.openLibraryRequested() }
         KeplrMenuItem { text: "Audio Equalizer & Visualizer…"; onTriggered: root.openAudioEqRequested() }

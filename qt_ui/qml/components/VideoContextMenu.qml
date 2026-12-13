@@ -19,6 +19,7 @@ KeplrMenu {
     signal openMediaInfoRequested()
     signal openClipStudioRequested()
     signal openIptvRequested()
+    signal openJellyfinRequested()
     signal openLibraryRequested()
     signal openAudioEqRequested()
     signal openPluginsRequested()
@@ -28,6 +29,7 @@ KeplrMenu {
 
     KeplrMenuItem { text: "Open Media File…"; onTriggered: root.openFileRequested() }
     KeplrMenuItem { text: "Open Network Stream…"; onTriggered: root.openUrlRequested() }
+    KeplrMenuItem { text: "Open Jellyfin…"; shortcutText: "Ctrl+J"; onTriggered: root.openJellyfinRequested() }
     KeplrMenuSeparator {}
 
     KeplrMenu {

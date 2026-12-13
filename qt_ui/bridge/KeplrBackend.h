@@ -112,11 +112,13 @@ public:
     Q_INVOKABLE void setRepeatMode(const QString& mode);
     Q_INVOKABLE void setActiveQueue(int playlistId, const QString& search, const QString& group,
                                       bool favoritesOnly, bool recentOnly, const QString& sortBy, int currentIndex);
+    Q_INVOKABLE void setCustomQueue(const QVariantList& entries, int currentIndex = 0);
     Q_INVOKABLE void playNext();
     Q_INVOKABLE void playPrevious();
 
     // Generic Rust Core RPC + helpers
     Q_INVOKABLE QVariant invoke(const QString& method, const QVariantMap& args = QVariantMap());
+    Q_INVOKABLE QVariantMap invokeWithStatus(const QString& method, const QVariantMap& args = QVariantMap());
     Q_INVOKABLE void setSetting(const QString& key, const QVariant& value);
     Q_INVOKABLE void applyTheme(const QString& themeId);
     Q_INVOKABLE void updateTheme(const QVariantMap& themeDef);
@@ -162,6 +164,7 @@ signals:
     void osdToastChanged();
     void clipRangeChanged();
     void queueChanged();
+    void customQueueItemActivated(const QVariantMap& item);
     void errorOccurred(const QString& message);
     void toggleFullscreenRequested();
     void openFileDialogRequested();
@@ -206,6 +209,7 @@ private:
     QString m_queueSortBy = QStringLiteral("position");
     int m_queueIndex = -1;
     int m_queueTotal = 0;
+    QVariantList m_adHocQueue;
 };
 
 } // namespace keplr

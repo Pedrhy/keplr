@@ -143,6 +143,18 @@ void KeplrBackend::handleEndOfFile() {
 
 void KeplrBackend::playQueueAt(int index) {
     if (index < 0) return;
+    if (!m_adHocQueue.isEmpty()) {
+        if (index >= m_adHocQueue.size()) return;
+        const QVariantMap item = m_adHocQueue.at(index).toMap();
+        m_queueIndex = index;
+        m_queueTotal = m_adHocQueue.size();
+        emit queueChanged();
+        emit customQueueItemActivated(item);
+        loadFile(item.value(QStringLiteral("url")).toString(),
+                 item.value(QStringLiteral("title")).toString(),
+                 item.value(QStringLiteral("startAtSec"), 0.0).toDouble());
+        return;
+    }
     QVariantMap q;
     if (m_queuePlaylistId > 0) q[QStringLiteral("playlistId")] = m_queuePlaylistId;
     q[QStringLiteral("search")] = m_queueSearch;
@@ -167,6 +179,7 @@ void KeplrBackend::playQueueAt(int index) {
 
 void KeplrBackend::setActiveQueue(int playlistId, const QString& search, const QString& group,
                                  bool favoritesOnly, bool recentOnly, const QString& sortBy, int currentIndex) {
+    m_adHocQueue.clear();
     m_queuePlaylistId = playlistId;
     m_queueSearch = search;
     m_queueGroup = group;
@@ -186,6 +199,14 @@ void KeplrBackend::setActiveQueue(int playlistId, const QString& search, const Q
     q[QStringLiteral("limit")] = 1;
     const QVariantMap res = invoke(QStringLiteral("playlist.queryPage"), {{QStringLiteral("query"), q}}).toMap();
     m_queueTotal = res.value(QStringLiteral("total")).toInt();
+    emit queueChanged();
+}
+
+void KeplrBackend::setCustomQueue(const QVariantList& entries, int currentIndex) {
+    m_adHocQueue = entries;
+    m_queuePlaylistId = -1;
+    m_queueTotal = entries.size();
+    m_queueIndex = qBound(-1, currentIndex, entries.size() - 1);
     emit queueChanged();
 }
 
@@ -242,17 +263,19 @@ void KeplrBackend::seekRelative(double delta) { if (m_core) keplr_core_seek_rel(
 void KeplrBackend::setVolume(int vol) { if (m_core) keplr_core_set_volume(m_core, vol); }
 void KeplrBackend::toggleMute() { if (m_core) keplr_core_toggle_mute(m_core); }
 
-QVariant KeplrBackend::invoke(const QString& method, const QVariantMap& args) {
-    if (!m_core) return {};
+QVariantMap KeplrBackend::invokeWithStatus(const QString& method, const QVariantMap& args) {
+    if (!m_core) return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Core not initialized")}};
     const QByteArray mBytes = method.toUtf8();
     const QByteArray aBytes = QJsonDocument(QJsonObject::fromVariantMap(args)).toJson(QJsonDocument::Compact);
     char* raw = keplr_core_invoke(m_core, mBytes.constData(), aBytes.constData());
-    if (!raw) return {};
+    if (!raw) return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Empty core response")}};
     const QByteArray respBytes(raw);
     keplr_free_string(raw);
+    return QJsonDocument::fromJson(respBytes).toVariant().toMap();
+}
 
-    const QJsonDocument doc = QJsonDocument::fromJson(respBytes);
-    const QVariantMap map = doc.toVariant().toMap();
+QVariant KeplrBackend::invoke(const QString& method, const QVariantMap& args) {
+    const QVariantMap map = invokeWithStatus(method, args);
     if (!map.value(QStringLiteral("ok")).toBool()) {
         const QString err = map.value(QStringLiteral("error")).toString();
         if (!err.isEmpty()) emit errorOccurred(err);

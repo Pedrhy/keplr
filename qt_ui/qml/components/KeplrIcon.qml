@@ -224,6 +224,35 @@ Canvas {
             ctx.fillRect(4.5 * u, 10.5 * u, 3 * u, 3 * u)
             ctx.fillRect(10.5 * u, 10.5 * u, 3 * u, 3 * u)
             ctx.fillRect(16.5 * u, 10.5 * u, 3 * u, 3 * u)
+        } else if (name === "jellyfin") {
+            // Layered media-hub prism silhouette
+            ctx.beginPath()
+            ctx.moveTo(12 * u, 3.5 * u)
+            ctx.bezierCurveTo(16.2 * u, 3.5 * u, 20.5 * u, 15.2 * u, 18.8 * u, 18.5 * u)
+            ctx.bezierCurveTo(17.1 * u, 21.0 * u, 6.9 * u, 21.0 * u, 5.2 * u, 18.5 * u)
+            ctx.bezierCurveTo(3.5 * u, 15.2 * u, 7.8 * u, 3.5 * u, 12 * u, 3.5 * u)
+            ctx.closePath()
+            ctx.stroke()
+            ctx.beginPath()
+            ctx.moveTo(10.2 * u, 9.5 * u)
+            ctx.lineTo(15.4 * u, 12.6 * u)
+            ctx.lineTo(10.2 * u, 15.7 * u)
+            ctx.closePath()
+            ctx.fill()
+        } else if (name === "search") {
+            ctx.beginPath()
+            ctx.arc(10.5 * u, 10.5 * u, 6 * u, 0, Math.PI * 2)
+            ctx.stroke()
+            ctx.beginPath()
+            ctx.moveTo(15 * u, 15 * u)
+            ctx.lineTo(20 * u, 20 * u)
+            ctx.stroke()
+        } else if (name === "check") {
+            ctx.beginPath()
+            ctx.moveTo(5 * u, 12.5 * u)
+            ctx.lineTo(9.5 * u, 17 * u)
+            ctx.lineTo(19 * u, 7 * u)
+            ctx.stroke()
         }
     }
 }

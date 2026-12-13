@@ -12,6 +12,8 @@ Window {
 
     property var plugins: []
 
+    signal openPluginWorkspaceRequested(string entryPoint)
+
     function refresh() {
         plugins = keplr.invoke("plugins.list") || []
     }
@@ -63,6 +65,14 @@ Window {
                     RowLayout {
                         Layout.fillWidth: true
                         Text { text: modelData.manifest.name + " v" + modelData.manifest.version; color: keplr.theme.textPrimary ?? "#F4F7FC"; font.bold: true; Layout.fillWidth: true }
+                        Button {
+                            visible: (modelData.manifest.entryPoint || "") !== ""
+                            text: "Open…"
+                            onClicked: {
+                                win.openPluginWorkspaceRequested(modelData.manifest.entryPoint)
+                                win.close()
+                            }
+                        }
                         Button {
                             text: modelData.enabled ? "Disable" : "Enable"
                             onClicked: {

@@ -287,5 +287,64 @@ fn test_settings_themes_shortcuts_equalizer_and_plugins() {
     let info2 = pm.set_permission("keplr.theme.cyberglass", "ui.theme", true).unwrap();
     assert!(info2.last_error.is_empty());
 
+    // Verify Jellyfin plugin registration, least-privilege permission gate & playback URL builder
+    assert!(list.iter().any(|p| p.manifest.id == keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID));
+    assert!(pm.require_active(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, &["network.http"]).is_err());
+    let jf_en = pm.set_enabled(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, true).unwrap();
+    assert!(jf_en.last_error.contains("network.http"));
+    pm.set_permission(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, "network.http", true).unwrap();
+    let jf_ready = pm.set_permission(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, "streaming.provide", true).unwrap();
+    assert!(jf_ready.last_error.is_empty());
+    assert!(pm.require_active(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, &["network.http", "streaming.provide"]).is_ok());
+
+    let (direct_url, direct_method, ext_sub) = keplr_core::plugins::jellyfin::build_playback_urls(
+        "https://jf.example.org",
+        "tok123",
+        "item99",
+        "ms01",
+        "ps01",
+        1,
+        2,
+        "srt",
+        true,
+        0,
+    );
+    assert_eq!(direct_method, "DirectPlay");
+    assert!(direct_url.contains("/Videos/item99/stream?Static=true") && direct_url.contains("api_key=tok123"));
+    assert_eq!(ext_sub, "https://jf.example.org/Videos/item99/ms01/Subtitles/2/0/Stream.srt?api_key=tok123");
+
+    let (hls_url, hls_method, _) = keplr_core::plugins::jellyfin::build_playback_urls(
+        "https://jf.example.org",
+        "tok123",
+        "item99",
+        "ms01",
+        "ps01",
+        -1,
+        -1,
+        "",
+        false,
+        8,
+    );
+    assert_eq!(hls_method, "Transcode");
+    assert!(hls_url.contains("master.m3u8") && hls_url.contains("MaxStreamingBitrate=8000000"));
+
+    let norm = keplr_core::plugins::jellyfin::normalize_item(
+        &serde_json::json!({
+            "Id": "ep1",
+            "Name": "Pilot",
+            "Type": "Episode",
+            "SeriesName": "Cosmos",
+            "ParentIndexNumber": 1,
+            "IndexNumber": 1,
+            "RunTimeTicks": 30000000000i64,
+            "UserData": { "PlaybackPositionTicks": 15000000000i64, "Played": false, "IsFavorite": true }
+        }),
+        "https://jf.example.org",
+        "tok123",
+    );
+    assert_eq!(norm.get("episodeCode").and_then(|v| v.as_str()), Some("S01E01"));
+    assert!((norm.get("progressRatio").and_then(|v| v.as_f64()).unwrap_or(0.0) - 0.5).abs() < 0.01);
+    assert_eq!(norm.get("isFavorite").and_then(|v| v.as_bool()), Some(true));
+
     let _ = std::fs::remove_dir_all(&dir);
 }

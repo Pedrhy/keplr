@@ -19,6 +19,7 @@
 | Playback Telemetry Overlay | `I` |
 | Next / Previous Playlist Item | `N` / `P` |
 | Toggle Playlist Drawer | `Ctrl+L` |
+| Open Jellyfin Media Server Plugin | `Ctrl+J` |
 | Mark Clip In / Out | `Ctrl+[` / `Ctrl+]` |
 | Open File / Stream URL | `Ctrl+O` / `Ctrl+U` |
 

@@ -87,6 +87,7 @@ set(QML_FILES
     qt_ui/qml/components/VideoContextMenu.qml
     qt_ui/qml/components/StatsOverlay.qml
     qt_ui/qml/components/PlaylistDrawer.qml
+    qt_ui/qml/components/JellyfinWorkspace.qml
     qt_ui/qml/dialogs/AboutDialog.qml
     qt_ui/qml/dialogs/MediaInfoDialog.qml
     qt_ui/qml/dialogs/OpenUrlDialog.qml
