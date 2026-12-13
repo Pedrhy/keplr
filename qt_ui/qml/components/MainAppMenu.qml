@@ -12,7 +12,7 @@ KeplrMenu {
     signal openMediaInfoRequested()
     signal openClipStudioRequested()
     signal openIptvRequested()
-    signal openJellyfinRequested()
+    signal openPluginRequested(string pluginId)
     signal openLibraryRequested()
     signal openAudioEqRequested()
     signal openPluginsRequested()
@@ -116,11 +116,21 @@ KeplrMenu {
         KeplrMenuItem { text: "Playback Telemetry HUD"; onTriggered: root.toggleStatsRequested() }
         KeplrMenuSeparator {}
         KeplrMenuItem { text: "Clipping & Recording Studio…"; onTriggered: root.openClipStudioRequested() }
-        KeplrMenuItem { text: "Jellyfin Media Server…"; shortcutText: "Ctrl+J"; onTriggered: root.openJellyfinRequested() }
         KeplrMenuItem { text: "IPTV & EPG Guide…"; onTriggered: root.openIptvRequested() }
         KeplrMenuItem { text: "Media Library…"; onTriggered: root.openLibraryRequested() }
         KeplrMenuItem { text: "Audio Equalizer & Visualizer…"; onTriggered: root.openAudioEqRequested() }
         KeplrMenuItem { text: "Plugin Manager…"; onTriggered: root.openPluginsRequested() }
+        KeplrMenuSeparator {
+            visible: pluginUiRepeater.count > 0
+        }
+        Repeater {
+            id: pluginUiRepeater
+            model: (keplr.plugins || []).filter(function(p) { return p.manifest && p.manifest.entryQml && p.manifest.entryQml.length > 0 })
+            KeplrMenuItem {
+                text: modelData.manifest.name + "…"
+                onTriggered: root.openPluginRequested(modelData.manifest.id)
+            }
+        }
     }
 
     KeplrMenuSeparator {}

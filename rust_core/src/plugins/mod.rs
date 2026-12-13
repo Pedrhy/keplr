@@ -1,5 +1,3 @@
-pub mod jellyfin;
-
 use crate::database::Database;
 use crate::themes::{ThemeAndLayoutManager, ThemeDefinition};
 use anyhow::Result;
@@ -36,6 +34,10 @@ pub struct PluginManifest {
     pub dependencies: Vec<PluginDependency>,
     #[serde(default)]
     pub entry_point: String,
+    #[serde(default)]
+    pub entry_qml: String,
+    #[serde(default)]
+    pub overlay_qml: String,
     #[serde(default)]
     pub theme_payload: Option<ThemeDefinition>,
     #[serde(default)]
@@ -149,35 +151,37 @@ impl PluginManager {
             );
         }
 
-        // 3. Jellyfin Media Server Native Integration Plugin
-        let jf_dir = self.plugins_dir.join(jellyfin::JELLYFIN_PLUGIN_ID);
-        if !jf_dir.exists() {
-            let _ = fs::create_dir_all(&jf_dir);
-            let manifest = serde_json::json!({
-                "id": jellyfin::JELLYFIN_PLUGIN_ID,
-                "name": "Jellyfin Media Server",
-                "version": "1.0.0",
-                "minAppVersion": "1.0.0",
-                "author": "Keplr Core",
-                "description": "Browse Jellyfin libraries, Continue Watching, Next Up, and Seasons inside Keplr while playing streams natively through libmpv.",
-                "category": "streaming",
-                "permissions": ["network.http", "streaming.provide", "subtitles.provide"],
-                "dependencies": [],
-                "entryPoint": "jellyfin",
-                "defaultConfig": {
-                    "serverUrl": "",
-                    "serverName": "",
-                    "userId": "",
-                    "username": "",
-                    "accessToken": "",
-                    "deviceId": "",
-                    "preferredBitrateMbps": 0
+        // Sync any standalone drop-in plugins bundled alongside keplr.exe (<exe_dir>/plugins/)
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                let bundled_dir = exe_dir.join("plugins");
+                if bundled_dir.is_dir() && bundled_dir != *self.plugins_dir {
+                    if let Ok(entries) = fs::read_dir(&bundled_dir) {
+                        for entry in entries.flatten() {
+                            let src = entry.path();
+                            if !src.is_dir() || !src.join("manifest.json").is_file() {
+                                continue;
+                            }
+                            let Ok(raw) = fs::read_to_string(src.join("manifest.json")) else { continue };
+                            let Ok(manifest) = serde_json::from_str::<PluginManifest>(&raw) else { continue };
+                            if !is_safe_plugin_id(&manifest.id) {
+                                continue;
+                            }
+                            let dest = self.plugins_dir.join(&manifest.id);
+                            let should_copy = if let Ok(ex_raw) = fs::read_to_string(dest.join("manifest.json")) {
+                                serde_json::from_str::<PluginManifest>(&ex_raw)
+                                    .map(|ex| semver_gt(&manifest.version, &ex.version))
+                                    .unwrap_or(true)
+                            } else {
+                                true
+                            };
+                            if should_copy {
+                                let _ = copy_dir_recursive(&src, &dest);
+                            }
+                        }
+                    }
                 }
-            });
-            let _ = fs::write(
-                jf_dir.join("manifest.json"),
-                serde_json::to_string_pretty(&manifest).unwrap_or_default(),
-            );
+            }
         }
     }
 
@@ -294,19 +298,6 @@ impl PluginManager {
         info.last_error.clear();
         let granted: HashSet<&str> = info.granted_permissions.iter().map(String::as_str).collect();
 
-        if info.manifest.id == jellyfin::JELLYFIN_PLUGIN_ID {
-            let mut missing = Vec::new();
-            for req_perm in ["network.http", "streaming.provide"] {
-                if !granted.contains(req_perm) {
-                    missing.push(req_perm);
-                }
-            }
-            if !missing.is_empty() {
-                info.last_error = format!("Blocked: missing '{}' permission", missing.join("', '"));
-                return;
-            }
-        }
-
         if let Some(ref theme) = info.manifest.theme_payload {
             if !granted.contains("ui.theme") {
                 info.last_error = "Blocked: missing 'ui.theme' permission".into();
@@ -314,7 +305,17 @@ impl PluginManager {
             }
             if let Err(e) = themes.register_plugin_theme(theme.clone()) {
                 info.last_error = format!("Theme registration failed: {e}");
+                return;
             }
+        }
+
+        if !info.manifest.entry_qml.trim().is_empty() && !granted.contains("ui.panel") {
+            info.last_error = "Blocked: missing 'ui.panel' permission".into();
+            return;
+        }
+        if !info.manifest.overlay_qml.trim().is_empty() && !granted.contains("ui.overlay") {
+            info.last_error = "Blocked: missing 'ui.overlay' permission".into();
+            return;
         }
     }
 
@@ -429,6 +430,188 @@ impl PluginManager {
         self.persist_state(&updated)?;
         Ok(updated)
     }
+
+    pub fn enable_with_manifest_permissions(&self, plugin_id: &str) -> Result<PluginInfo> {
+        let updated = {
+            let mut g = self.plugins.write().map_err(|_| anyhow::anyhow!("Lock poisoned"))?;
+            let info = g
+                .get_mut(plugin_id)
+                .ok_or_else(|| anyhow::anyhow!("Plugin not found: {plugin_id}"))?;
+            if !info.compatible {
+                anyhow::bail!("{}", info.compatibility_note);
+            }
+            if !info.missing_dependencies.is_empty() {
+                anyhow::bail!("Missing dependencies: {}", info.missing_dependencies.join(", "));
+            }
+            for perm in &info.manifest.permissions {
+                if !info.granted_permissions.iter().any(|p| p == perm) {
+                    info.granted_permissions.push(perm.clone());
+                }
+            }
+            info.enabled = true;
+            Self::activate_sandboxed(info, &self.themes);
+            info.clone()
+        };
+        self.persist_state(&updated)?;
+        Ok(updated)
+    }
+
+    pub fn install_folder(&self, folder_path: &Path) -> Result<PluginInfo> {
+        if !folder_path.is_dir() {
+            anyhow::bail!("Plugin folder not found: {}", folder_path.display());
+        }
+        let manifest_path = folder_path.join("manifest.json");
+        if !manifest_path.is_file() {
+            anyhow::bail!("manifest.json not found inside {}", folder_path.display());
+        }
+        let raw = fs::read_to_string(&manifest_path)?;
+        let manifest: PluginManifest = serde_json::from_str(&raw)?;
+        if !is_safe_plugin_id(&manifest.id) {
+            anyhow::bail!("Invalid plugin ID '{}'", manifest.id);
+        }
+        validate_relative_asset(&manifest.entry_qml)?;
+        validate_relative_asset(&manifest.overlay_qml)?;
+
+        let dest = self.plugins_dir.join(&manifest.id);
+        if dest != folder_path {
+            if dest.exists() {
+                fs::remove_dir_all(&dest)?;
+            }
+            copy_dir_recursive(folder_path, &dest)?;
+        }
+        self.discover_and_load()?;
+        self.get_plugin(&manifest.id)
+            .ok_or_else(|| anyhow::anyhow!("Installed plugin '{}' failed to load", manifest.id))
+    }
+
+    pub fn install_archive(&self, archive_path: &Path) -> Result<PluginInfo> {
+        if !archive_path.is_file() {
+            anyhow::bail!("Plugin archive not found: {}", archive_path.display());
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(1);
+        let stage = std::env::temp_dir().join(format!("keplr_plug_stage_{ts}"));
+        let _ = fs::remove_dir_all(&stage);
+        fs::create_dir_all(&stage)?;
+
+        let mut cmd = std::process::Command::new("tar");
+        cmd.arg("-xf").arg(archive_path).arg("-C").arg(&stage);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x08000000);
+        }
+        let out = cmd.output()?;
+        if !out.status.success() {
+            let _ = fs::remove_dir_all(&stage);
+            anyhow::bail!(
+                "Failed to extract plugin archive: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+
+        let install_res = (|| -> Result<PluginInfo> {
+            let root = if stage.join("manifest.json").is_file() {
+                stage.clone()
+            } else {
+                let mut subdirs = fs::read_dir(&stage)?
+                    .filter_map(Result::ok)
+                    .map(|e| e.path())
+                    .filter(|p| p.is_dir())
+                    .collect::<Vec<_>>();
+                if subdirs.len() == 1 && subdirs[0].join("manifest.json").is_file() {
+                    subdirs.remove(0)
+                } else {
+                    anyhow::bail!("Archive must contain manifest.json at root or inside one folder");
+                }
+            };
+            self.install_folder(&root)
+        })();
+
+        let _ = fs::remove_dir_all(&stage);
+        install_res
+    }
+
+    pub fn uninstall_plugin(&self, plugin_id: &str) -> Result<Vec<PluginInfo>> {
+        let dir = {
+            let mut g = self.plugins.write().map_err(|_| anyhow::anyhow!("Lock poisoned"))?;
+            let removed = g
+                .remove(plugin_id)
+                .ok_or_else(|| anyhow::anyhow!("Plugin not found: {plugin_id}"))?;
+            PathBuf::from(removed.path)
+        };
+        let _ = self.db.with_write(|conn| {
+            conn.execute("DELETE FROM plugin_states WHERE plugin_id = ?1", params![plugin_id])?;
+            Ok(())
+        });
+        if dir.starts_with(self.plugins_dir.as_ref()) && dir.exists() {
+            fs::remove_dir_all(&dir)?;
+        }
+        Ok(self.list())
+    }
+
+    pub fn resolve_safe_path(&self, plugin_id: &str, rel_path: &str) -> Result<PathBuf> {
+        validate_relative_asset(rel_path)?;
+        let g = self.plugins.read().map_err(|_| anyhow::anyhow!("Lock poisoned"))?;
+        let info = g
+            .get(plugin_id)
+            .ok_or_else(|| anyhow::anyhow!("Plugin not found: {plugin_id}"))?;
+        let base = PathBuf::from(&info.path);
+        let full = base.join(rel_path);
+        if !full.is_file() {
+            anyhow::bail!("Plugin asset not found: {rel_path}");
+        }
+        Ok(full)
+    }
+}
+
+fn is_safe_plugin_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && !id.contains("..")
+        && id.bytes().all(|b| matches!(b, b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+}
+
+fn validate_relative_asset(rel: &str) -> Result<()> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    if trimmed.contains("..") || trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains(':') {
+        anyhow::bail!("Unsafe plugin asset path '{rel}'");
+    }
+    Ok(())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ft = entry.file_type()?;
+        if ft.is_symlink() {
+            continue;
+        }
+        let target = dst.join(entry.file_name());
+        if ft.is_dir() {
+            copy_dir_recursive(&entry.path(), &target)?;
+        } else if ft.is_file() {
+            fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn semver_gt(a: &str, b: &str) -> bool {
+    let parse = |s: &str| -> (u64, u64, u64) {
+        let mut parts = s.trim().trim_start_matches('v').split('.');
+        let maj = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let min = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let pat = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        (maj, min, pat)
+    };
+    parse(a) > parse(b)
 }
 
 pub fn semver_gte(actual: &str, required: &str) -> bool {

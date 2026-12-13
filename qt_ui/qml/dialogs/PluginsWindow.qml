@@ -1,25 +1,30 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import KeplrUI
 
 Window {
     id: win
     title: "Plugin Manager"
-    width: 720
-    height: 540
+    width: 760
+    height: 560
     color: KeplrTheme.glassEnabled ? KeplrTheme.glassBaseColor : KeplrTheme.rawBgBase
 
     property var plugins: []
+    property string statusMsg: ""
+    property bool statusError: false
 
-    signal openPluginWorkspaceRequested(string entryPoint)
+    signal openPluginWorkspaceRequested(string pluginId)
 
     function refresh() {
-        plugins = keplr.invoke("plugins.list") || []
+        keplr.refreshPlugins()
+        plugins = keplr.plugins || []
     }
 
     onVisibleChanged: {
         if (visible) {
+            statusMsg = ""
             refresh()
             windowFx.applyEffects(win, KeplrTheme.glassEnabled, KeplrTheme.isLight, false)
         }
@@ -27,6 +32,40 @@ Window {
     Connections {
         target: keplr
         function onThemeChanged() { if (win.visible) windowFx.applyEffects(win, KeplrTheme.glassEnabled, KeplrTheme.isLight, false) }
+        function onPluginsChanged() { if (win.visible) win.plugins = keplr.plugins || [] }
+    }
+
+    FileDialog {
+        id: installArchiveDlg
+        title: "Install Standalone Plugin Package"
+        nameFilters: ["Keplr Plugins (*.keplr-plugin *.zip)", "All files (*)"]
+        onAccepted: {
+            var res = keplr.installPluginArchive(selectedFile.toString())
+            if (res.ok && res.data) {
+                win.statusError = false
+                win.statusMsg = "Installed '" + res.data.manifest.name + "' v" + res.data.manifest.version
+                win.refresh()
+            } else {
+                win.statusError = true
+                win.statusMsg = res.error || "Failed to install plugin package."
+            }
+        }
+    }
+
+    FolderDialog {
+        id: installFolderDlg
+        title: "Install Unpacked Plugin Folder"
+        onAccepted: {
+            var res = keplr.installPluginFolder(selectedFolder.toString())
+            if (res.ok && res.data) {
+                win.statusError = false
+                win.statusMsg = "Installed '" + res.data.manifest.name + "' v" + res.data.manifest.version
+                win.refresh()
+            } else {
+                win.statusError = true
+                win.statusMsg = res.error || "Failed to install plugin folder."
+            }
+        }
     }
 
     ColumnLayout {
@@ -36,11 +75,33 @@ Window {
 
         RowLayout {
             Layout.fillWidth: true
-            Text { text: "Sandboxed Plugin Ecosystem"; color: keplr.theme.textPrimary ?? "#F4F7FC"; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
-            Button {
-                text: "Reload Plugins"
-                onClicked: { plugins = keplr.invoke("plugins.reload") || []; keplr.refreshThemesAndLayouts() }
+            spacing: 8
+            Text { text: "Sandboxed Plugin Ecosystem"; color: KeplrTheme.textPrimary; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
+            KeplrButton {
+                objectName: "installPluginArchiveBtn"
+                text: "+ Install Plugin (.keplr-plugin / .zip)"
+                variant: "primary"
+                onClicked: installArchiveDlg.open()
             }
+            KeplrButton {
+                objectName: "installPluginFolderBtn"
+                text: "+ Folder"
+                onClicked: installFolderDlg.open()
+            }
+            KeplrButton {
+                objectName: "reloadPluginsBtn"
+                text: "Reload"
+                onClicked: { keplr.invoke("plugins.reload"); win.refresh(); keplr.refreshThemesAndLayouts() }
+            }
+        }
+
+        Text {
+            visible: win.statusMsg !== ""
+            Layout.fillWidth: true
+            text: win.statusMsg
+            color: win.statusError ? "#EF4444" : "#10B981"
+            font.pixelSize: 12
+            wrapMode: Text.Wrap
         }
 
         ListView {
@@ -64,16 +125,23 @@ Window {
                     spacing: 6
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: modelData.manifest.name + " v" + modelData.manifest.version; color: keplr.theme.textPrimary ?? "#F4F7FC"; font.bold: true; Layout.fillWidth: true }
-                        Button {
-                            visible: (modelData.manifest.entryPoint || "") !== ""
+                        spacing: 6
+                        Text {
+                            text: modelData.manifest.name + " v" + modelData.manifest.version
+                            color: KeplrTheme.textPrimary
+                            font.bold: true
+                            Layout.fillWidth: true
+                        }
+                        KeplrButton {
+                            visible: (modelData.manifest.entryQml || "") !== ""
                             text: "Open…"
+                            variant: "primary"
                             onClicked: {
-                                win.openPluginWorkspaceRequested(modelData.manifest.entryPoint)
+                                win.openPluginWorkspaceRequested(modelData.manifest.id)
                                 win.close()
                             }
                         }
-                        Button {
+                        KeplrButton {
                             text: modelData.enabled ? "Disable" : "Enable"
                             onClicked: {
                                 keplr.invoke("plugins.setEnabled", { pluginId: modelData.manifest.id, enabled: !modelData.enabled })
@@ -81,15 +149,24 @@ Window {
                                 keplr.refreshThemesAndLayouts()
                             }
                         }
+                        KeplrButton {
+                            text: "Remove"
+                            variant: "ghost"
+                            onClicked: {
+                                keplr.invoke("plugins.uninstall", { pluginId: modelData.manifest.id })
+                                win.refresh()
+                                keplr.refreshThemesAndLayouts()
+                            }
+                        }
                     }
-                    Text { text: modelData.manifest.description; color: keplr.theme.textSecondary ?? "#B2BDD0"; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
+                    Text { text: modelData.manifest.description; color: KeplrTheme.textSecondary; font.pixelSize: 12; wrapMode: Text.Wrap; Layout.fillWidth: true }
                     Text { visible: modelData.lastError !== ""; text: modelData.lastError; color: "#EF4444"; font.pixelSize: 11 }
                     Flow {
                         Layout.fillWidth: true
                         spacing: 6
                         Repeater {
                             model: modelData.manifest.permissions || []
-                            Button {
+                            KeplrButton {
                                 property bool granted: (modelData.grantedPermissions || []).indexOf(modelData) >= 0
                                 text: (granted ? "✓ " : "○ ") + modelData
                                 onClicked: {

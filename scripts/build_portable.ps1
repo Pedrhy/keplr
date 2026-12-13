@@ -114,6 +114,25 @@ try {
     # Portable marker triggers ./data storage next to keplr.exe
     New-Item -ItemType File -Force -Path (Join-Path $OutDir "portable.flag") | Out-Null
 
+    # Bundle standalone drop-in plugins into portable-stage/plugins/ and export standalone .keplr-plugin archives
+    $pluginsSrc = Join-Path $root "plugins"
+    if (Test-Path $pluginsSrc) {
+        $stagePlugins = Join-Path $OutDir "plugins"
+        New-Item -ItemType Directory -Force -Path $stagePlugins | Out-Null
+        Get-ChildItem $pluginsSrc -Directory | ForEach-Object {
+            Copy-Item $_.FullName (Join-Path $stagePlugins $_.Name) -Recurse -Force
+        }
+        $jfDir = Join-Path $pluginsSrc "keplr.streaming.jellyfin"
+        if (Test-Path $jfDir) {
+            $jfPkgZip = Join-Path $distParent "keplr-jellyfin.zip"
+            $jfPkg = Join-Path $distParent "keplr-jellyfin.keplr-plugin"
+            Remove-Item -Force $jfPkgZip, $jfPkg -ErrorAction SilentlyContinue
+            Compress-Archive -Path "$jfDir\*" -DestinationPath $jfPkgZip -CompressionLevel Optimal
+            Move-Item -Path $jfPkgZip -Destination $jfPkg -Force
+            Write-Host "Standalone Jellyfin plugin package created: $jfPkg"
+        }
+    }
+
     if (Test-Path (Join-Path $root "LICENSE")) {
         Copy-Item (Join-Path $root "LICENSE") $OutDir -Force
     }

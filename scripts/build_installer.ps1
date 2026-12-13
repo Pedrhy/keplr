@@ -48,7 +48,8 @@ if (-not (Test-Path $setupExe)) {
 
 # Step 4: Generate SHA256SUMS.txt
 $sumsPath = Join-Path $distDir "SHA256SUMS.txt"
-$artifacts = @($zipPath, $setupExe) | Where-Object { Test-Path $_ }
+$jfPkg = Join-Path $distDir "keplr-jellyfin.keplr-plugin"
+$artifacts = @($zipPath, $setupExe, $jfPkg) | Where-Object { Test-Path $_ }
 $lines = foreach ($file in $artifacts) {
     $hash = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $(Split-Path $file -Leaf)"

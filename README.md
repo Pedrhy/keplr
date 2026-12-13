@@ -12,6 +12,7 @@
 - **High-Scale Playlist & IPTV Engine**: SQLite WAL + FTS5 backed virtualized playlist drawer supporting 50,000+ entries, M3U/M3U8/PLS/XSPF import & export, and XMLTV EPG guide support.
 - **Clipping & Recording Studio**: Stream-copy lossless trimming, custom re-encoding, and stream capture using FFmpeg/FFprobe without interrupting active playback.
 - **Audio Equalizer & Custom Shortcuts**: 10-band equalizer presets, interactive shortcut editor with live conflict checks, and customizable bottom-right toolbar layout & drawer collapse preferences.
+- **Standalone Drop-In Plugin Ecosystem**: Install external `.keplr-plugin` / `.zip` archives or plugin folders with sandboxed permissions, dynamic QML workspaces (`entryQml`) and video overlays (`overlayQml`), async HTTP, and background theme audio. Includes the standalone **Jellyfin Client** plugin (`keplr-jellyfin.keplr-plugin`) featuring server browsing, Continue Watching / Next Up, **Intro Skipper**, **Theme Music**, quality/subtitle/audio selection, and one-click **← Back to Jellyfin** playback exit.
 - **Windows File Associations**: Built-in `"Open with"` and Windows **Default Apps** integration (`Settings -> General & Interface`) for both Installed and Portable builds.
 
 ## Screenshots

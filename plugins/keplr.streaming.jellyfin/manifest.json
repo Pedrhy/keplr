@@ -1,0 +1,32 @@
+{
+  "id": "keplr.streaming.jellyfin",
+  "name": "Jellyfin Media Server",
+  "version": "1.1.0",
+  "minAppVersion": "1.0.0",
+  "author": "Keplr Contributors",
+  "description": "Standalone Jellyfin plugin with Hero Home, Libraries, Search, Collections, Seasons/Episodes, Chapters, Intro Skipper overlay, Theme Music Player, and native libmpv playback.",
+  "category": "streaming",
+  "permissions": [
+    "ui.panel",
+    "ui.overlay",
+    "network.http",
+    "streaming.provide",
+    "subtitles.provide",
+    "audio.theme"
+  ],
+  "dependencies": [],
+  "entryQml": "JellyfinPlugin.qml",
+  "overlayQml": "JellyfinOverlay.qml",
+  "defaultConfig": {
+    "serverUrl": "",
+    "serverName": "",
+    "userId": "",
+    "username": "",
+    "accessToken": "",
+    "deviceId": "keplr-desktop-jf",
+    "preferredBitrateMbps": 0,
+    "autoSkipIntro": false,
+    "themeMusicEnabled": true,
+    "themeMusicVolume": 35
+  }
+}

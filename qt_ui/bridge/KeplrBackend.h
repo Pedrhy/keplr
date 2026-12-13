@@ -41,6 +41,9 @@ class KeplrBackend : public QObject {
     Q_PROPERTY(double clipEndSec READ clipEndSec WRITE setClipEndSec NOTIFY clipRangeChanged)
     Q_PROPERTY(int activeQueueIndex READ activeQueueIndex NOTIFY queueChanged)
     Q_PROPERTY(int activeQueuePlaylistId READ activeQueuePlaylistId NOTIFY queueChanged)
+    Q_PROPERTY(QVariantList plugins READ plugins NOTIFY pluginsChanged)
+    Q_PROPERTY(QString activeMediaPluginId READ activeMediaPluginId NOTIFY activeMediaPluginChanged)
+    Q_PROPERTY(QString activeMediaPluginName READ activeMediaPluginName NOTIFY activeMediaPluginChanged)
 
 public:
     explicit KeplrBackend(QObject* parent = nullptr);
@@ -119,6 +122,22 @@ public:
     // Generic Rust Core RPC + helpers
     Q_INVOKABLE QVariant invoke(const QString& method, const QVariantMap& args = QVariantMap());
     Q_INVOKABLE QVariantMap invokeWithStatus(const QString& method, const QVariantMap& args = QVariantMap());
+    Q_INVOKABLE void refreshPlugins();
+    Q_INVOKABLE QVariantList plugins() const { return m_plugins; }
+    Q_INVOKABLE QString activeMediaPluginId() const { return m_activeMediaPluginId; }
+    Q_INVOKABLE QString activeMediaPluginName() const { return m_activeMediaPluginName; }
+    Q_INVOKABLE QVariantMap installPluginArchive(const QString& fileUrlOrPath);
+    Q_INVOKABLE QVariantMap installPluginFolder(const QString& dirUrlOrPath);
+    Q_INVOKABLE QString pluginAssetUrl(const QString& pluginPath, const QString& relativeFile) const;
+    Q_INVOKABLE QVariantMap pluginHttpRequest(const QString& pluginId, const QString& requestId,
+                                              const QString& method, const QString& url,
+                                              const QVariantMap& headers = QVariantMap(),
+                                              const QVariant& body = QVariant());
+    Q_INVOKABLE void playPluginMedia(const QString& pluginId, const QString& pluginName,
+                                     const QString& url, const QString& title,
+                                     double startAtSec = 0.0,
+                                     const QVariantList& queue = QVariantList(), int queueIndex = 0);
+    Q_INVOKABLE void exitPluginMediaToWorkspace();
     Q_INVOKABLE void setSetting(const QString& key, const QVariant& value);
     Q_INVOKABLE void applyTheme(const QString& themeId);
     Q_INVOKABLE void updateTheme(const QVariantMap& themeDef);
@@ -165,6 +184,10 @@ signals:
     void clipRangeChanged();
     void queueChanged();
     void customQueueItemActivated(const QVariantMap& item);
+    void pluginsChanged();
+    void pluginHttpResponse(const QString& pluginId, const QString& requestId, const QVariantMap& response);
+    void activeMediaPluginChanged();
+    void openPluginWorkspaceRequested(const QString& pluginId);
     void errorOccurred(const QString& message);
     void toggleFullscreenRequested();
     void openFileDialogRequested();
@@ -210,6 +233,9 @@ private:
     int m_queueIndex = -1;
     int m_queueTotal = 0;
     QVariantList m_adHocQueue;
+    QVariantList m_plugins;
+    QString m_activeMediaPluginId;
+    QString m_activeMediaPluginName;
 };
 
 } // namespace keplr

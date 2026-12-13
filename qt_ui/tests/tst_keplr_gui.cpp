@@ -455,7 +455,21 @@ private slots:
         QVERIFY(waitUntil([&]() { return overlayTransport->property("visible").toBool(); }, 1500));
 
         // Stop moving mouse and wait past autoHideDelayMs -> must auto-hide during playback!
-        QVERIFY(waitUntil([&]() { return !overlayTransport->property("visible").toBool(); }, 2500));
+        const bool hidOk = waitUntil([&]() { return !overlayTransport->property("visible").toBool(); }, 2500);
+        if (!hidOk) {
+            qInfo() << "test06 fail diag: vis=" << overlayTransport->property("visible").toBool()
+                    << "op=" << overlayTransport->property("opacity").toDouble()
+                    << "target=" << overlayTransport->property("targetOverlay").toBool()
+                    << "revealed=" << m_win->property("controlsRevealed").toBool()
+                    << "hovered=" << m_win->property("controlsHovered").toBool()
+                    << "delay=" << m_win->property("autoHideDelayMs").toInt()
+                    << "playing=" << m_backend->playback().value(QStringLiteral("playing")).toBool()
+                    << "pos=" << m_backend->playback().value(QStringLiteral("position")).toDouble()
+                    << "popupOpen=" << overlayTransport->property("popupMenuOpened").toBool();
+            QMetaObject::invokeMethod(m_win, "exitFullscreen");
+            QTest::qWait(250);
+        }
+        QVERIFY(hidOk);
 
         // Pause playback -> controls MUST reappear and stay visible!
         m_backend->pause();
@@ -1666,13 +1680,15 @@ private slots:
     }
 
     void test22_jellyfinPluginNativePlayback() {
-        // Run mock Jellyfin HTTP server on a dedicated thread so synchronous FFI reqwest calls never deadlock Qt's event loop
+        // Run mock Jellyfin HTTP server on a dedicated thread (API + Intro Skipper + ThemeMedia + Video + SRT)
         class MockJellyfinThread : public QThread {
         public:
             explicit MockJellyfinThread(const QString& videoPath) : m_videoPath(videoPath) {}
             ~MockJellyfinThread() override { quit(); wait(2000); }
             std::atomic<quint16> port{0};
             std::atomic<bool> sessionStarted{false};
+            std::atomic<bool> sessionStopped{false};
+            std::atomic<bool> themeRequested{false};
         protected:
             void run() override {
                 QTcpServer mockServer;
@@ -1711,10 +1727,20 @@ private slots:
                                 sendJsonResp(R"([{"Id":"mov-1","Name":"Cosmic Horizon","Type":"Movie","ProductionYear":2025,"RunTimeTicks":200000000}])");
                             } else if (path == "/Users/user-1/Items/mov-1" || path == "/Items/mov-1/PlaybackInfo") {
                                 sendJsonResp(R"({"Id":"mov-1","Name":"Cosmic Horizon","Type":"Movie","ProductionYear":2025,"RunTimeTicks":200000000,"MediaSources":[{"Id":"ms-1","Container":"mp4","MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264","Width":1280,"Height":720},{"Index":1,"Type":"Audio","Codec":"aac","Language":"eng","IsDefault":true},{"Index":2,"Type":"Subtitle","Codec":"srt","Language":"eng","DisplayTitle":"English SRT","IsExternal":true}]}]})");
+                            } else if (path == "/Items/mov-1/ThemeMedia") {
+                                themeRequested.store(true);
+                                sendJsonResp(R"({"ThemeSongsResult":{"Items":[{"Id":"theme-1","Name":"Main Theme"}]},"ThemeVideosResult":{"Items":[]}})");
+                            } else if (path == "/MediaSegments/mov-1") {
+                                sendJsonResp(R"({"Items":[{"Type":"Intro","StartTicks":0,"EndTicks":140000000}]})");
+                            } else if (path == "/Episode/mov-1/IntroSkipperSegments" || path == "/Episode/mov-1/IntroTimestamps") {
+                                sendJsonResp("{}");
                             } else if (path == "/Sessions/Playing") {
                                 sessionStarted.store(true);
                                 sendJsonResp("{}");
-                            } else if (path == "/Sessions/Playing/Progress" || path == "/Sessions/Playing/Stopped") {
+                            } else if (path == "/Sessions/Playing/Progress") {
+                                sendJsonResp("{}");
+                            } else if (path == "/Sessions/Playing/Stopped") {
+                                sessionStopped.store(true);
                                 sendJsonResp("{}");
                             } else if (path == "/Videos/mov-1/ms-1/Subtitles/2/0/Stream.srt") {
                                 const QByteArray srt = "1\r\n00:00:00,000 --> 00:00:10,000\r\nJellyfin External Subtitle Active\r\n";
@@ -1722,12 +1748,49 @@ private slots:
                                     + QByteArray::number(srt.size()) + "\r\nConnection: close\r\n\r\n" + srt);
                                 sock->flush();
                                 sock->disconnectFromHost();
-                            } else if (path == "/Videos/mov-1/stream") {
+                            } else if (path == "/Videos/mov-1/stream" || path == "/Audio/theme-1/stream") {
                                 QFile f(m_videoPath);
                                 if (f.open(QIODevice::ReadOnly)) {
-                                    const QByteArray vid = f.readAll();
-                                    sock->write("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nAccept-Ranges: none\r\nContent-Length: "
-                                        + QByteArray::number(vid.size()) + "\r\nConnection: close\r\n\r\n" + vid);
+                                    const qint64 total = f.size();
+                                    const QByteArray mime = path.startsWith("/Audio/") ? QByteArray("audio/mp4") : QByteArray("video/mp4");
+                                    qint64 rangeStart = 0;
+                                    qint64 rangeEnd = total - 1;
+                                    bool isRange = false;
+                                    const int rIdx = req.toLower().indexOf("\r\nrange: bytes=");
+                                    if (rIdx >= 0 && total > 0) {
+                                        const int valStart = rIdx + 15;
+                                        const int lineEnd = req.indexOf("\r\n", valStart);
+                                        const QByteArray spec = (lineEnd > valStart ? req.mid(valStart, lineEnd - valStart) : req.mid(valStart)).trimmed();
+                                        const QList<QByteArray> bounds = spec.split('-');
+                                        if (bounds.size() == 2) {
+                                            bool okS = false;
+                                            const qint64 s = bounds[0].trimmed().toLongLong(&okS);
+                                            if (okS && s >= 0 && s < total) {
+                                                rangeStart = s;
+                                                bool okE = false;
+                                                const qint64 e = bounds[1].trimmed().toLongLong(&okE);
+                                                if (okE && e >= rangeStart && e < total) rangeEnd = e;
+                                                isRange = true;
+                                            }
+                                        }
+                                    }
+                                    const qint64 len = (total > 0) ? (rangeEnd - rangeStart + 1) : 0;
+                                    QByteArray hdr;
+                                    if (isRange) {
+                                        hdr = "HTTP/1.1 206 Partial Content\r\nContent-Type: " + mime
+                                            + "\r\nAccept-Ranges: bytes\r\nContent-Range: bytes "
+                                            + QByteArray::number(rangeStart) + "-" + QByteArray::number(rangeEnd) + "/" + QByteArray::number(total)
+                                            + "\r\nContent-Length: " + QByteArray::number(len) + "\r\nConnection: close\r\n\r\n";
+                                    } else {
+                                        hdr = "HTTP/1.1 200 OK\r\nContent-Type: " + mime
+                                            + "\r\nAccept-Ranges: bytes\r\nContent-Length: " + QByteArray::number(total)
+                                            + "\r\nConnection: close\r\n\r\n";
+                                    }
+                                    sock->write(hdr);
+                                    if (method != "HEAD" && len > 0) {
+                                        f.seek(rangeStart);
+                                        sock->write(f.read(len));
+                                    }
                                 } else {
                                     sock->write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                                 }
@@ -1751,64 +1814,114 @@ private slots:
         QVERIFY(waitUntil([&]() { return mockThread.port.load() != 0; }, 2000));
         const quint16 port = mockThread.port.load();
 
-        // Reset to stopped empty state and open Jellyfin directly inside Keplr
+        // Install standalone Jellyfin plugin package (.keplr-plugin zip archive) dynamically at runtime!
+        const QString srcPluginDir = QStringLiteral(QT_TESTCASE_SOURCEDIR "/plugins/keplr.streaming.jellyfin");
+        QVERIFY(QFile::exists(srcPluginDir + QStringLiteral("/manifest.json")));
+        const QString archivePath = m_tempDataDir.path() + QStringLiteral("/keplr-jellyfin.keplr-plugin");
+        QVERIFY(QProcess::execute(QStringLiteral("tar"), { QStringLiteral("-a"), QStringLiteral("-c"), QStringLiteral("-f"), archivePath, QStringLiteral("-C"), srcPluginDir, QStringLiteral(".") }) == 0);
+        const QVariantMap instRes = m_backend->installPluginArchive(archivePath);
+        QVERIFY2(instRes.value(QStringLiteral("ok")).toBool(), qPrintable(instRes.value(QStringLiteral("error")).toString()));
+
+        // Reset to stopped empty state and open dynamic Jellyfin plugin from empty-state hero button
         m_backend->stop();
         m_backend->setInterfaceMode(QStringLiteral("standard"));
         QTest::qWait(200);
 
-        QQuickItem* emptyJfBtn = findItemByName(m_win, QStringLiteral("emptyJellyfinBtn"));
-        QQuickItem* jfWork = findItemByName(m_win, QStringLiteral("jellyfinWorkspace"));
-        QVERIFY(emptyJfBtn && jfWork);
+        QQuickItem* emptyJfBtn = findItemByName(m_win, QStringLiteral("emptyPluginBtn_keplr.streaming.jellyfin"));
+        QQuickItem* host = findItemByName(m_win, QStringLiteral("pluginWorkspaceHost"));
+        QVERIFY(emptyJfBtn && host);
         QVERIFY(waitUntil([&]() { return emptyJfBtn->isVisible(); }, 1500));
         QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(emptyJfBtn));
+
         QQuickItem* grantBtn = nullptr;
         QVERIFY(waitUntil([&]() {
-            grantBtn = findItemByName(jfWork, QStringLiteral("jellyfinEnableGrantBtn"));
-            return jfWork->property("workspaceOpen").toBool() && jfWork->isVisible() && grantBtn && grantBtn->isVisible();
+            grantBtn = findItemByName(host, QStringLiteral("pluginEnableGrantBtn"));
+            return host->property("workspaceOpen").toBool() && host->isVisible() && grantBtn && grantBtn->isVisible();
         }, 2000));
         QTest::qWait(80);
         QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(grantBtn));
 
-        QQuickItem* srvField = findItemByName(jfWork, QStringLiteral("jellyfinServerField"));
-        QQuickItem* usrField = findItemByName(jfWork, QStringLiteral("jellyfinUserField"));
-        QQuickItem* signInBtn = findItemByName(jfWork, QStringLiteral("jellyfinSignInBtn"));
-        QVERIFY(waitUntil([&]() { return srvField && srvField->isVisible(); }, 2000));
+        QQuickItem* srvField = nullptr;
+        QQuickItem* usrField = nullptr;
+        QQuickItem* signInBtn = nullptr;
+        QVERIFY(waitUntil([&]() {
+            srvField = findItemByName(host, QStringLiteral("jellyfinServerField"));
+            usrField = findItemByName(host, QStringLiteral("jellyfinUserField"));
+            signInBtn = findItemByName(host, QStringLiteral("jellyfinSignInBtn"));
+            return srvField && srvField->isVisible() && usrField && signInBtn;
+        }, 2500));
         srvField->setProperty("text", QStringLiteral("http://127.0.0.1:%1").arg(port));
         usrField->setProperty("text", QStringLiteral("alice"));
         QTest::qWait(80);
         QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(signInBtn));
 
-        // Verify Home loads Latest Media -> click movie -> open Details -> select SRT subtitle -> Play in Keplr!
+        // Open item details -> verifies Theme Player /ThemeMedia starts -> select SRT -> click Play in Keplr
+        QQuickItem* jfRootDiag = findItemByName(host, QStringLiteral("jellyfinPluginRoot"));
         QQuickItem* latestCard = nullptr;
-        QVERIFY(waitUntil([&]() {
-            latestCard = findItemByName(jfWork, QStringLiteral("jellyfinLatestCard_0"));
+        QVERIFY2(waitUntil([&]() {
+            latestCard = findItemByName(host, QStringLiteral("jellyfinLatestCard_0"));
             return latestCard && latestCard->isVisible();
-        }, 4000));
+        }, 4000), qPrintable(QStringLiteral("connected=%1 mode=%2 err=%3 latestLen=%4")
+            .arg(jfRootDiag ? jfRootDiag->property("connected").toBool() : false)
+            .arg(jfRootDiag ? jfRootDiag->property("viewMode").toString() : QString())
+            .arg(jfRootDiag ? jfRootDiag->property("errorMsg").toString() : QString())
+            .arg(jfRootDiag ? jfRootDiag->property("latestItems").toList().size() : -1)));
         QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(latestCard));
 
         QQuickItem* playBtn = nullptr;
         QVERIFY(waitUntil([&]() {
-            playBtn = findItemByName(jfWork, QStringLiteral("jellyfinPlayBtn"));
-            return playBtn && playBtn->isVisible();
-        }, 3000));
-        jfWork->setProperty("selectedSubIdx", 2);
+            playBtn = findItemByName(host, QStringLiteral("jellyfinPlayBtn"));
+            return playBtn && playBtn->isVisible() && mockThread.themeRequested.load();
+        }, 3500));
+        QQuickItem* jfRoot = findItemByName(host, QStringLiteral("jellyfinPluginRoot"));
+        QVERIFY(jfRoot);
+        jfRoot->setProperty("selectedSubIdx", 2);
         QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(playBtn));
 
-        // Confirm Jellyfin workspace closes and native libmpv plays the HTTP Jellyfin stream + external sub + session report
-        QVERIFY(waitUntil([&]() {
+        // Confirm native libmpv plays stream, external SRT attaches, /Sessions/Playing fires, and Skip Intro overlay appears!
+        QQuickItem* skipBtn = nullptr;
+        QQuickItem* backBtn = nullptr;
+        QVERIFY2(waitUntil([&]() {
             const auto pb = m_backend->playback();
-            return !jfWork->property("workspaceOpen").toBool()
+            skipBtn = findItemByName(m_win, QStringLiteral("jfSkipSegmentBtn"));
+            backBtn = findItemByName(m_win, QStringLiteral("backToPluginHeaderBtn"));
+            return !host->property("workspaceOpen").toBool()
                 && pb.value(QStringLiteral("hasMedia")).toBool()
                 && pb.value(QStringLiteral("playing")).toBool()
-                && pb.value(QStringLiteral("duration")).toDouble() >= 19.0
-                && pb.value(QStringLiteral("mediaTitle")).toString() == QStringLiteral("Cosmic Horizon (2025)");
-        }, 8000));
-        QVERIFY(waitUntil([&]() { return mockThread.sessionStarted.load(); }, 4000));
+                && pb.value(QStringLiteral("mediaTitle")).toString() == QStringLiteral("Cosmic Horizon (2025)")
+                && mockThread.sessionStarted.load()
+                && pb.value(QStringLiteral("subtitleTracks")).toList().size() >= 1
+                && skipBtn && skipBtn->isVisible()
+                && backBtn && backBtn->isVisible();
+        }, 8000), qPrintable(QStringLiteral("ws=%1 has=%2 play=%3 paused=%4 eof=%5 pos=%6 dur=%7 err=%8 title=%9 sess=%10 subs=%11 skip=%12 back=%13 pluginId=%14")
+            .arg(host->property("workspaceOpen").toBool())
+            .arg(m_backend->playback().value(QStringLiteral("hasMedia")).toBool())
+            .arg(m_backend->playback().value(QStringLiteral("playing")).toBool())
+            .arg(m_backend->playback().value(QStringLiteral("paused")).toBool())
+            .arg(m_backend->playback().value(QStringLiteral("eofReached")).toBool())
+            .arg(m_backend->playback().value(QStringLiteral("position")).toDouble())
+            .arg(m_backend->playback().value(QStringLiteral("duration")).toDouble())
+            .arg(m_backend->playback().value(QStringLiteral("lastError")).toString())
+            .arg(m_backend->playback().value(QStringLiteral("mediaTitle")).toString())
+            .arg(mockThread.sessionStarted.load())
+            .arg(m_backend->playback().value(QStringLiteral("subtitleTracks")).toList().size())
+            .arg(skipBtn && skipBtn->isVisible())
+            .arg(backBtn && backBtn->isVisible())
+            .arg(m_backend->activeMediaPluginId())));
+
+        // Click "Skip Intro ->" -> position jumps past 14.0s!
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(skipBtn));
+        QVERIFY(waitUntil([&]() { return m_backend->playback().value(QStringLiteral("position")).toDouble() >= 13.5; }, 3000));
+
+        // Click "<- Back to Jellyfin" -> stops playback, reports /Sessions/Playing/Stopped, and re-opens Jellyfin!
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(backBtn));
         QVERIFY(waitUntil([&]() {
-            return m_backend->playback().value(QStringLiteral("subtitleTracks")).toList().size() >= 1;
+            return !m_backend->playback().value(QStringLiteral("hasMedia")).toBool()
+                && host->property("workspaceOpen").toBool()
+                && mockThread.sessionStopped.load();
         }, 4000));
 
-        m_backend->stop();
+        host->setProperty("workspaceOpen", false);
         mockThread.quit();
         mockThread.wait(2000);
     }

@@ -287,64 +287,46 @@ fn test_settings_themes_shortcuts_equalizer_and_plugins() {
     let info2 = pm.set_permission("keplr.theme.cyberglass", "ui.theme", true).unwrap();
     assert!(info2.last_error.is_empty());
 
-    // Verify Jellyfin plugin registration, least-privilege permission gate & playback URL builder
-    assert!(list.iter().any(|p| p.manifest.id == keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID));
-    assert!(pm.require_active(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, &["network.http"]).is_err());
-    let jf_en = pm.set_enabled(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, true).unwrap();
-    assert!(jf_en.last_error.contains("network.http"));
-    pm.set_permission(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, "network.http", true).unwrap();
-    let jf_ready = pm.set_permission(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, "streaming.provide", true).unwrap();
-    assert!(jf_ready.last_error.is_empty());
-    assert!(pm.require_active(keplr_core::plugins::jellyfin::JELLYFIN_PLUGIN_ID, &["network.http", "streaming.provide"]).is_ok());
+    // Verify standalone drop-in plugin folder/archive installation, path traversal guard, and permissions
+    let sample_src = dir.join("sample_src");
+    std::fs::create_dir_all(&sample_src).unwrap();
+    std::fs::write(
+        sample_src.join("manifest.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "id": "org.test.standalone",
+            "name": "Standalone Test Plugin",
+            "version": "1.2.0",
+            "minAppVersion": "1.0.0",
+            "author": "Test",
+            "description": "Drop-in QML plugin test",
+            "category": "streaming",
+            "entryQml": "Main.qml",
+            "overlayQml": "Overlay.qml",
+            "permissions": ["ui.panel", "ui.overlay", "network.http", "streaming.provide"],
+            "defaultConfig": { "serverUrl": "" }
+        })).unwrap(),
+    ).unwrap();
+    std::fs::write(sample_src.join("Main.qml"), "import QtQuick\nItem {}\n").unwrap();
+    std::fs::write(sample_src.join("Overlay.qml"), "import QtQuick\nItem {}\n").unwrap();
 
-    let (direct_url, direct_method, ext_sub) = keplr_core::plugins::jellyfin::build_playback_urls(
-        "https://jf.example.org",
-        "tok123",
-        "item99",
-        "ms01",
-        "ps01",
-        1,
-        2,
-        "srt",
-        true,
-        0,
-    );
-    assert_eq!(direct_method, "DirectPlay");
-    assert!(direct_url.contains("/Videos/item99/stream?Static=true") && direct_url.contains("api_key=tok123"));
-    assert_eq!(ext_sub, "https://jf.example.org/Videos/item99/ms01/Subtitles/2/0/Stream.srt?api_key=tok123");
+    let installed = pm.install_folder(&sample_src).unwrap();
+    assert_eq!(installed.manifest.id, "org.test.standalone");
+    assert!(!installed.enabled);
+    assert!(pm.require_active("org.test.standalone", &["network.http"]).is_err());
 
-    let (hls_url, hls_method, _) = keplr_core::plugins::jellyfin::build_playback_urls(
-        "https://jf.example.org",
-        "tok123",
-        "item99",
-        "ms01",
-        "ps01",
-        -1,
-        -1,
-        "",
-        false,
-        8,
-    );
-    assert_eq!(hls_method, "Transcode");
-    assert!(hls_url.contains("master.m3u8") && hls_url.contains("MaxStreamingBitrate=8000000"));
+    let missing_perm = pm.set_enabled("org.test.standalone", true).unwrap();
+    assert!(missing_perm.last_error.contains("ui.panel"));
 
-    let norm = keplr_core::plugins::jellyfin::normalize_item(
-        &serde_json::json!({
-            "Id": "ep1",
-            "Name": "Pilot",
-            "Type": "Episode",
-            "SeriesName": "Cosmos",
-            "ParentIndexNumber": 1,
-            "IndexNumber": 1,
-            "RunTimeTicks": 30000000000i64,
-            "UserData": { "PlaybackPositionTicks": 15000000000i64, "Played": false, "IsFavorite": true }
-        }),
-        "https://jf.example.org",
-        "tok123",
-    );
-    assert_eq!(norm.get("episodeCode").and_then(|v| v.as_str()), Some("S01E01"));
-    assert!((norm.get("progressRatio").and_then(|v| v.as_f64()).unwrap_or(0.0) - 0.5).abs() < 0.01);
-    assert_eq!(norm.get("isFavorite").and_then(|v| v.as_bool()), Some(true));
+    let enabled_all = pm.enable_with_manifest_permissions("org.test.standalone").unwrap();
+    assert!(enabled_all.last_error.is_empty());
+    assert!(pm.require_active("org.test.standalone", &["network.http", "streaming.provide"]).is_ok());
+    assert!(pm.resolve_safe_path("org.test.standalone", "Main.qml").is_ok());
+    assert!(pm.resolve_safe_path("org.test.standalone", "../escape.qml").is_err());
+
+    pm.merge_config("org.test.standalone", serde_json::json!({ "serverUrl": "https://example.org" })).unwrap();
+    assert_eq!(pm.get_plugin("org.test.standalone").unwrap().config.get("serverUrl").and_then(|v| v.as_str()), Some("https://example.org"));
+    pm.uninstall_plugin("org.test.standalone").unwrap();
+    assert!(pm.get_plugin("org.test.standalone").is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

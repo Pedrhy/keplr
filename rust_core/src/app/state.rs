@@ -6,6 +6,7 @@ use crate::events::EventBus;
 use crate::iptv::EpgStore;
 use crate::library::MediaLibraryManager;
 use crate::playback::engine::MpvEngine;
+use crate::playback::theme_audio::ThemeAudioPlayer;
 use crate::playlist::store::PlaylistStore;
 use crate::plugins::PluginManager;
 use crate::recording::RecordingManager;
@@ -29,6 +30,7 @@ pub struct AppCore {
     pub theme_layout: ThemeAndLayoutManager,
     pub shortcuts: ShortcutManager,
     pub mpv: Arc<MpvEngine>,
+    pub theme_audio: ThemeAudioPlayer,
     pub playlists: PlaylistStore,
     pub epg: EpgStore,
     pub streams: StreamStore,
@@ -80,6 +82,7 @@ impl AppCore {
         let plugins = PluginManager::initialize(&paths.plugins_dir, db.clone(), theme_layout.clone());
         let updates = UpdateService::new(events.clone(), paths.clone(), settings.clone());
         let visualizer = Arc::new(AudioVisualizer::new(events.clone()));
+        let theme_audio = ThemeAudioPlayer::new();
 
         if settings.get_bool("library.scanOnStartup", false) {
             let _ = library.start_scan();
@@ -94,6 +97,7 @@ impl AppCore {
             theme_layout,
             shortcuts,
             mpv,
+            theme_audio,
             playlists,
             epg,
             streams,
@@ -111,6 +115,7 @@ impl AppCore {
     pub fn shutdown(&self) {
         self.events.clear_sink();
         self.visualizer.set_enabled(false);
+        self.theme_audio.shutdown();
         self.mpv.shutdown();
     }
 }

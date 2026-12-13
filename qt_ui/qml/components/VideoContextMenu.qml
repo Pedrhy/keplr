@@ -19,7 +19,7 @@ KeplrMenu {
     signal openMediaInfoRequested()
     signal openClipStudioRequested()
     signal openIptvRequested()
-    signal openJellyfinRequested()
+    signal openPluginRequested(string pluginId)
     signal openLibraryRequested()
     signal openAudioEqRequested()
     signal openPluginsRequested()
@@ -27,9 +27,21 @@ KeplrMenu {
     signal toggleStatsRequested()
     signal toggleFullscreenRequested()
 
+    KeplrMenuItem {
+        visible: keplr.activeMediaPluginId !== ""
+        text: "← Exit Video & Back to " + keplr.activeMediaPluginName
+        onTriggered: keplr.exitPluginMediaToWorkspace()
+    }
+    KeplrMenuSeparator { visible: keplr.activeMediaPluginId !== "" }
     KeplrMenuItem { text: "Open Media File…"; onTriggered: root.openFileRequested() }
     KeplrMenuItem { text: "Open Network Stream…"; onTriggered: root.openUrlRequested() }
-    KeplrMenuItem { text: "Open Jellyfin…"; shortcutText: "Ctrl+J"; onTriggered: root.openJellyfinRequested() }
+    Repeater {
+        model: (keplr.plugins || []).filter(function(p) { return p.manifest && p.manifest.entryQml && p.manifest.entryQml.length > 0 })
+        KeplrMenuItem {
+            text: "Open " + modelData.manifest.name + "…"
+            onTriggered: root.openPluginRequested(modelData.manifest.id)
+        }
+    }
     KeplrMenuSeparator {}
 
     KeplrMenu {

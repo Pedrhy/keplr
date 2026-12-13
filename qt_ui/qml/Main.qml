@@ -278,6 +278,9 @@ ApplicationWindow {
 
     Connections {
         target: keplr
+        function onOpenPluginWorkspaceRequested(pluginId) {
+            pluginWorkspaceHost.openPlugin(pluginId)
+        }
         function onThemeChanged() {
             windowFx.applyEffects(mainWin, KeplrTheme.glassEnabled, KeplrTheme.isLight, keplr.alwaysOnTop || keplr.pipActive)
         }
@@ -388,10 +391,8 @@ ApplicationWindow {
     PluginsWindow {
         id: pluginsWin
         objectName: "pluginsWindow"
-        onOpenPluginWorkspaceRequested: function(entryPoint) {
-            if (entryPoint === "jellyfin") {
-                jellyfinWorkspace.openWorkspace()
-            }
+        onOpenPluginWorkspaceRequested: function(pluginId) {
+            pluginWorkspaceHost.openPlugin(pluginId)
         }
     }
     SettingsWindow { id: settingsWin; objectName: "settingsWindow" }
@@ -414,7 +415,7 @@ ApplicationWindow {
                 readonly property string boundSeq: keplr.shortcutFor(modelData.id, keplr.shortcuts)
                 sequence: boundSeq
                 context: Qt.WindowShortcut
-                enabled: !settingsWin.visible && !openUrlWin.visible && !jellyfinWorkspace.workspaceOpen && boundSeq.length > 0
+                enabled: !settingsWin.visible && !openUrlWin.visible && !pluginWorkspaceHost.workspaceOpen && boundSeq.length > 0
                 onActivated: rootFocusItem.dispatchShortcut(modelData.id)
             }
         }
@@ -437,8 +438,8 @@ ApplicationWindow {
 
         Keys.onPressed: function(event) {
             if (event.key === Qt.Key_Escape) {
-                if (jellyfinWorkspace.workspaceOpen) {
-                    jellyfinWorkspace.navigateBack()
+                if (pluginWorkspaceHost.workspaceOpen) {
+                    pluginWorkspaceHost.handleBackAction()
                     event.accepted = true
                     return
                 }
@@ -454,12 +455,23 @@ ApplicationWindow {
                 }
             }
             if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_J) {
-                if (jellyfinWorkspace.workspaceOpen) jellyfinWorkspace.closeWorkspace()
-                else jellyfinWorkspace.openWorkspace()
+                if (pluginWorkspaceHost.workspaceOpen) pluginWorkspaceHost.closeWorkspace()
+                else {
+                    var list = keplr.plugins || []
+                    var opened = false
+                    for (var i = 0; i < list.length; ++i) {
+                        if (list[i].manifest && list[i].manifest.entryQml) {
+                            pluginWorkspaceHost.openPlugin(list[i].manifest.id)
+                            opened = true
+                            break
+                        }
+                    }
+                    if (!opened) { pluginsWin.show(); pluginsWin.raise() }
+                }
                 event.accepted = true
                 return
             }
-            if (jellyfinWorkspace.workspaceOpen) return
+            if (pluginWorkspaceHost.workspaceOpen) return
             if (event.key === Qt.Key_F11) {
                 mainWin.toggleFullscreen()
                 event.accepted = true
@@ -654,6 +666,15 @@ ApplicationWindow {
                         onActivated: function(i) {
                             keplr.interfaceMode = i === 1 ? "minimal" : "standard"
                         }
+                    }
+
+                    KeplrButton {
+                        id: backToPluginHeaderBtn
+                        objectName: "backToPluginHeaderBtn"
+                        visible: keplr.activeMediaPluginId !== "" && !pluginWorkspaceHost.workspaceOpen
+                        text: "← Back to " + keplr.activeMediaPluginName
+                        variant: "primary"
+                        onClicked: keplr.exitPluginMediaToWorkspace()
                     }
                 }
 
@@ -940,10 +961,18 @@ ApplicationWindow {
                                 text: "Media Library"
                                 onClicked: { libraryWin.show(); libraryWin.raise() }
                             }
+                            Repeater {
+                                model: (keplr.plugins || []).filter(function(p) { return p.manifest && p.manifest.entryQml && p.manifest.entryQml.length > 0 })
+                                KeplrButton {
+                                    objectName: "emptyPluginBtn_" + modelData.manifest.id
+                                    text: modelData.manifest.name.replace(" Media Server", "")
+                                    onClicked: pluginWorkspaceHost.openPlugin(modelData.manifest.id)
+                                }
+                            }
                             KeplrButton {
-                                objectName: "emptyJellyfinBtn"
-                                text: "Jellyfin"
-                                onClicked: jellyfinWorkspace.openWorkspace()
+                                objectName: "emptyPluginsBtn"
+                                text: "Plugins"
+                                onClicked: { pluginsWin.show(); pluginsWin.raise() }
                             }
                         }
                     }
@@ -974,6 +1003,17 @@ ApplicationWindow {
                         anchors.left: parent.left
                         anchors.leftMargin: 14
                         visibleOverlay: mainWin.statsVisible && !mainWin.isPipMode
+                    }
+
+                    // Dynamic Plugin Video Overlay Host (Skip Intro, Up Next, etc.)
+                    PluginOverlayHost {
+                        id: pluginOverlayHost
+                        objectName: "pluginOverlayHost"
+                        workspaceHost: pluginWorkspaceHost
+                        z: 9
+                        anchors.fill: parent
+                        anchors.topMargin: topBar.visible ? 44 : 10
+                        anchors.bottomMargin: (dockedTransport.visible || overlayTransport.visible) ? 88 : 18
                     }
 
                     // OSD / Mode Toast Notification (borderless + smooth slide-in/fade)
@@ -1202,6 +1242,13 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                             }
                             KeplrButton {
+                                objectName: "minimalBackToPluginBtn"
+                                visible: keplr.activeMediaPluginId !== ""
+                                text: "← " + keplr.activeMediaPluginName
+                                variant: "primary"
+                                onClicked: keplr.exitPluginMediaToWorkspace()
+                            }
+                            KeplrButton {
                                 objectName: "exitMinimalModeBtn"
                                 visible: mainWin.isMinimalMode
                                 text: "Exit Minimal Mode"
@@ -1401,9 +1448,9 @@ ApplicationWindow {
                 }
             }
 
-            // Embedded Jellyfin Client Workspace (native Liquid Glass UI handing playback straight to libmpv)
-            JellyfinWorkspace {
-                id: jellyfinWorkspace
+            // Dynamic Standalone Plugin Workspace Host
+            PluginWorkspaceHost {
+                id: pluginWorkspaceHost
                 backdropSource: videoBackdrop
                 z: 18
                 anchors.left: parent.left
@@ -1463,7 +1510,7 @@ ApplicationWindow {
             onOpenMediaInfoRequested: { mediaInfoWin.show(); mediaInfoWin.raise() }
             onOpenClipStudioRequested: { clipStudioWin.show(); clipStudioWin.raise() }
             onOpenIptvRequested: { iptvWin.show(); iptvWin.raise() }
-            onOpenJellyfinRequested: jellyfinWorkspace.openWorkspace()
+            onOpenPluginRequested: function(pluginId) { pluginWorkspaceHost.openPlugin(pluginId) }
             onOpenLibraryRequested: { libraryWin.show(); libraryWin.raise() }
             onOpenAudioEqRequested: { audioEqWin.show(); audioEqWin.raise() }
             onOpenPluginsRequested: { pluginsWin.show(); pluginsWin.raise() }
@@ -1484,7 +1531,7 @@ ApplicationWindow {
             onOpenMediaInfoRequested: { mediaInfoWin.show(); mediaInfoWin.raise() }
             onOpenClipStudioRequested: { clipStudioWin.show(); clipStudioWin.raise() }
             onOpenIptvRequested: { iptvWin.show(); iptvWin.raise() }
-            onOpenJellyfinRequested: jellyfinWorkspace.openWorkspace()
+            onOpenPluginRequested: function(pluginId) { pluginWorkspaceHost.openPlugin(pluginId) }
             onOpenLibraryRequested: { libraryWin.show(); libraryWin.raise() }
             onOpenAudioEqRequested: { audioEqWin.show(); audioEqWin.raise() }
             onOpenPluginsRequested: { pluginsWin.show(); pluginsWin.raise() }

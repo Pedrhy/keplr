@@ -3,6 +3,8 @@
 #include "keplr_core.h"
 
 #include <QClipboard>
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -39,6 +41,7 @@ bool KeplrBackend::initialize() {
     m_settings = invoke(QStringLiteral("settings.getAll")).toMap();
     refreshThemesAndLayouts();
     refreshShortcuts();
+    refreshPlugins();
 
     const QString rep = m_settings.value(QStringLiteral("playlist.repeatMode"), QStringLiteral("off")).toString();
     m_repeatMode = (rep == QStringLiteral("all") || rep == QStringLiteral("one")) ? rep : QStringLiteral("off");
@@ -106,6 +109,12 @@ void KeplrBackend::handleEventOnMainThread(const QString& eventName, const QStri
         emit errorOccurred(msg);
     } else if (eventName == QStringLiteral("playback://eof")) {
         handleEndOfFile();
+    } else if (eventName == QStringLiteral("plugin://httpResponse")) {
+        const QVariantMap map = parsed.toMap();
+        emit pluginHttpResponse(
+            map.value(QStringLiteral("pluginId")).toString(),
+            map.value(QStringLiteral("requestId")).toString(),
+            map);
     }
 }
 
@@ -150,9 +159,11 @@ void KeplrBackend::playQueueAt(int index) {
         m_queueTotal = m_adHocQueue.size();
         emit queueChanged();
         emit customQueueItemActivated(item);
-        loadFile(item.value(QStringLiteral("url")).toString(),
-                 item.value(QStringLiteral("title")).toString(),
-                 item.value(QStringLiteral("startAtSec"), 0.0).toDouble());
+        const QString qUrl = urlToLocalPath(item.value(QStringLiteral("url")).toString());
+        keplr_core_load_file(m_core,
+                             qUrl.toUtf8().constData(),
+                             item.value(QStringLiteral("title")).toString().toUtf8().constData(),
+                             item.value(QStringLiteral("startAtSec"), 0.0).toDouble());
         return;
     }
     QVariantMap q;
@@ -250,6 +261,11 @@ QString KeplrBackend::urlToLocalPath(const QString& urlOrPath) const {
 
 void KeplrBackend::loadFile(const QString& pathOrUrl, const QString& titleOverride, double startAtSec) {
     if (!m_core) return;
+    if (!m_activeMediaPluginId.isEmpty()) {
+        m_activeMediaPluginId.clear();
+        m_activeMediaPluginName.clear();
+        emit activeMediaPluginChanged();
+    }
     const QString normalized = urlToLocalPath(pathOrUrl);
     keplr_core_load_file(m_core, normalized.toUtf8().constData(), titleOverride.toUtf8().constData(), startAtSec);
 }
@@ -257,7 +273,14 @@ void KeplrBackend::loadFile(const QString& pathOrUrl, const QString& titleOverri
 void KeplrBackend::togglePause() { if (m_core) keplr_core_toggle_pause(m_core); }
 void KeplrBackend::play() { if (m_core) keplr_core_play(m_core); }
 void KeplrBackend::pause() { if (m_core) keplr_core_pause(m_core); }
-void KeplrBackend::stop() { if (m_core) keplr_core_stop(m_core); }
+void KeplrBackend::stop() {
+    if (m_core) keplr_core_stop(m_core);
+    if (!m_activeMediaPluginId.isEmpty()) {
+        m_activeMediaPluginId.clear();
+        m_activeMediaPluginName.clear();
+        emit activeMediaPluginChanged();
+    }
+}
 void KeplrBackend::seekAbsolute(double seconds) { if (m_core) keplr_core_seek_abs(m_core, seconds); }
 void KeplrBackend::seekRelative(double delta) { if (m_core) keplr_core_seek_rel(m_core, delta); }
 void KeplrBackend::setVolume(int vol) { if (m_core) keplr_core_set_volume(m_core, vol); }
@@ -674,6 +697,85 @@ QVariantMap KeplrBackend::registerFileAssociations() {
 
 bool KeplrBackend::isFileAssociationsRegistered() const {
     return WindowsAssoc::isFileAssociationsRegistered();
+}
+
+void KeplrBackend::refreshPlugins() {
+    m_plugins = invoke(QStringLiteral("plugins.list")).toList();
+    emit pluginsChanged();
+}
+
+QVariantMap KeplrBackend::installPluginArchive(const QString& fileUrlOrPath) {
+    const QString p = urlToLocalPath(fileUrlOrPath);
+    const QVariantMap res = invokeWithStatus(QStringLiteral("plugins.installArchive"), {{QStringLiteral("filePath"), p}});
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        refreshPlugins();
+        refreshThemesAndLayouts();
+    }
+    return res;
+}
+
+QVariantMap KeplrBackend::installPluginFolder(const QString& dirUrlOrPath) {
+    const QString p = urlToLocalPath(dirUrlOrPath);
+    const QVariantMap res = invokeWithStatus(QStringLiteral("plugins.installFolder"), {{QStringLiteral("dirPath"), p}});
+    if (res.value(QStringLiteral("ok")).toBool()) {
+        refreshPlugins();
+        refreshThemesAndLayouts();
+    }
+    return res;
+}
+
+QString KeplrBackend::pluginAssetUrl(const QString& pluginPath, const QString& relativeFile) const {
+    const QString rel = relativeFile.trimmed();
+    if (pluginPath.isEmpty() || rel.isEmpty() || rel.contains(QStringLiteral("..")) || rel.contains(QLatin1Char(':'))) {
+        return {};
+    }
+    const QDir baseDir(pluginPath);
+    const QString absPath = QDir::cleanPath(baseDir.filePath(rel));
+    const QString baseClean = QDir::cleanPath(baseDir.absolutePath());
+    if (!absPath.startsWith(baseClean + QLatin1Char('/')) && absPath != baseClean) {
+        return {};
+    }
+    const QFileInfo fi(absPath);
+    if (!fi.isFile()) return {};
+    return QUrl::fromLocalFile(absPath).toString();
+}
+
+QVariantMap KeplrBackend::pluginHttpRequest(const QString& pluginId, const QString& requestId,
+                                            const QString& method, const QString& url,
+                                            const QVariantMap& headers, const QVariant& body) {
+    QVariantMap args;
+    args.insert(QStringLiteral("pluginId"), pluginId);
+    args.insert(QStringLiteral("requestId"), requestId);
+    args.insert(QStringLiteral("method"), method);
+    args.insert(QStringLiteral("url"), url);
+    args.insert(QStringLiteral("headers"), headers);
+    args.insert(QStringLiteral("body"), body);
+    return invokeWithStatus(QStringLiteral("plugins.httpRequestAsync"), args);
+}
+
+void KeplrBackend::playPluginMedia(const QString& pluginId, const QString& pluginName,
+                                   const QString& url, const QString& title,
+                                   double startAtSec,
+                                   const QVariantList& queue, int queueIndex) {
+    if (!m_core) return;
+    if (!queue.isEmpty()) {
+        setCustomQueue(queue, queueIndex);
+    } else {
+        m_adHocQueue.clear();
+    }
+    m_activeMediaPluginId = pluginId;
+    m_activeMediaPluginName = pluginName.isEmpty() ? pluginId : pluginName;
+    emit activeMediaPluginChanged();
+    const QString normalized = urlToLocalPath(url);
+    keplr_core_load_file(m_core, normalized.toUtf8().constData(), title.toUtf8().constData(), startAtSec);
+}
+
+void KeplrBackend::exitPluginMediaToWorkspace() {
+    const QString pid = m_activeMediaPluginId;
+    stop();
+    if (!pid.isEmpty()) {
+        emit openPluginWorkspaceRequested(pid);
+    }
 }
 
 bool KeplrBackend::openDefaultAppsSettings() const {
