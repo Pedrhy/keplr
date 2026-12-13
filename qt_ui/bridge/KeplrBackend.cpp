@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJSValue>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -286,10 +287,35 @@ void KeplrBackend::seekRelative(double delta) { if (m_core) keplr_core_seek_rel(
 void KeplrBackend::setVolume(int vol) { if (m_core) keplr_core_set_volume(m_core, vol); }
 void KeplrBackend::toggleMute() { if (m_core) keplr_core_toggle_mute(m_core); }
 
+static QVariant normalizeJsVariant(const QVariant& v) {
+    if (v.userType() == qMetaTypeId<QJSValue>()) {
+        return normalizeJsVariant(v.value<QJSValue>().toVariant());
+    }
+    if (v.typeId() == QMetaType::QVariantMap) {
+        const QVariantMap in = v.toMap();
+        QVariantMap out;
+        for (auto it = in.cbegin(); it != in.cend(); ++it) {
+            out.insert(it.key(), normalizeJsVariant(it.value()));
+        }
+        return out;
+    }
+    if (v.typeId() == QMetaType::QVariantList) {
+        const QVariantList in = v.toList();
+        QVariantList out;
+        out.reserve(in.size());
+        for (const QVariant& item : in) {
+            out.append(normalizeJsVariant(item));
+        }
+        return out;
+    }
+    return v;
+}
+
 QVariantMap KeplrBackend::invokeWithStatus(const QString& method, const QVariantMap& args) {
     if (!m_core) return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Core not initialized")}};
     const QByteArray mBytes = method.toUtf8();
-    const QByteArray aBytes = QJsonDocument(QJsonObject::fromVariantMap(args)).toJson(QJsonDocument::Compact);
+    const QVariantMap cleanArgs = normalizeJsVariant(args).toMap();
+    const QByteArray aBytes = QJsonDocument(QJsonObject::fromVariantMap(cleanArgs)).toJson(QJsonDocument::Compact);
     char* raw = keplr_core_invoke(m_core, mBytes.constData(), aBytes.constData());
     if (!raw) return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("Empty core response")}};
     const QByteArray respBytes(raw);

@@ -1718,7 +1718,17 @@ private slots:
                             } else if (path == "/QuickConnect/Enabled") {
                                 sendJsonResp("true");
                             } else if (path == "/Users/AuthenticateByName" && method == "POST") {
-                                sendJsonResp(R"({"AccessToken":"jf-mock-tok","User":{"Id":"user-1","Name":"alice"}})");
+                                const int hdrEnd = req.indexOf("\r\n\r\n");
+                                const QByteArray bodyBytes = hdrEnd >= 0 ? req.mid(hdrEnd + 4) : QByteArray();
+                                const QJsonObject obj = QJsonDocument::fromJson(bodyBytes).object();
+                                if (!req.toLower().contains("content-type: application/json")
+                                    || obj.value(QStringLiteral("Username")).toString() != QStringLiteral("alice")) {
+                                    sock->write("HTTP/1.1 415 Unsupported Media Type\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                                    sock->flush();
+                                    sock->disconnectFromHost();
+                                } else {
+                                    sendJsonResp(R"({"AccessToken":"jf-mock-tok","User":{"Id":"user-1","Name":"alice"}})");
+                                }
                             } else if (path == "/Users/user-1/Views") {
                                 sendJsonResp(R"({"Items":[{"Id":"lib-1","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies"}]})");
                             } else if (path == "/Users/user-1/Items/Resume" || path == "/Shows/NextUp") {

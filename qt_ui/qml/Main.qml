@@ -56,7 +56,9 @@ ApplicationWindow {
     property int autoHideDelayMs: Number(keplr.settings["appearance.autoHideDelayMs"] ?? 2500)
 
     property bool controlsRevealed: true
-    property bool controlsHovered: false
+    property bool topPillHovered: false
+    property bool transportHovered: false
+    readonly property bool controlsHovered: topPillHovered || transportHovered
     property bool statsVisible: false
     property bool lastPlayingState: false
     property bool lastHasMedia: false
@@ -196,13 +198,17 @@ ApplicationWindow {
         interval: Math.max(550, mainWin.autoHideDelayMs)
         repeat: false
         onTriggered: {
-            if (keplr.playback.hasMedia && keplr.playback.playing
-                && !mainWin.controlsHovered
-                && !contextMenu.opened
-                && !mainAppMenu.opened
-                && !overlayTransport.popupMenuOpened) {
-                mainWin.controlsRevealed = false
+            if (!keplr.playback.hasMedia || !keplr.playback.playing) {
+                return
             }
+            if (mainWin.controlsHovered
+                || contextMenu.opened
+                || mainAppMenu.opened
+                || overlayTransport.popupMenuOpened) {
+                hideTimer.restart()
+                return
+            }
+            mainWin.controlsRevealed = false
         }
     }
 
@@ -1201,7 +1207,10 @@ ApplicationWindow {
                         }
 
                         HoverHandler {
-                            onHoveredChanged: mainWin.controlsHovered = hovered
+                            onHoveredChanged: {
+                                mainWin.topPillHovered = hovered
+                                mainWin.wakeControls()
+                            }
                         }
 
                         MouseArea {
@@ -1415,10 +1424,13 @@ ApplicationWindow {
                             mainWin.openContextMenuAt(pt.x, Math.max(20, pt.y - 260))
                         }
 
+                        onPopupMenuOpenedChanged: {
+                            if (!popupMenuOpened) mainWin.wakeControls()
+                        }
                         HoverHandler {
                             onHoveredChanged: {
-                                mainWin.controlsHovered = hovered
-                                if (hovered) mainWin.wakeControls()
+                                mainWin.transportHovered = hovered
+                                mainWin.wakeControls()
                             }
                         }
                     }

@@ -729,8 +729,12 @@ fn dispatch_invoke(core: &Arc<AppCore>, method: &str, args: Value) -> anyhow::Re
                         if method.trim().is_empty() { "GET" } else { method.trim() }.to_ascii_uppercase().as_bytes()
                     )?;
                     let mut req = client.request(m, &url);
+                    let mut has_ct = false;
                     if let Some(hmap) = headers.as_object() {
                         for (k, v) in hmap {
+                            if k.eq_ignore_ascii_case("content-type") {
+                                has_ct = true;
+                            }
                             if let Some(vs) = v.as_str() {
                                 req = req.header(k.as_str(), vs);
                             }
@@ -738,10 +742,16 @@ fn dispatch_invoke(core: &Arc<AppCore>, method: &str, args: Value) -> anyhow::Re
                     }
                     if !body.is_null() {
                         if let Some(s) = body.as_str() {
+                            let tr = s.trim_start();
+                            if !has_ct && (tr.starts_with('{') || tr.starts_with('[')) {
+                                req = req.header("Content-Type", "application/json");
+                            }
                             req = req.body(s.to_string());
                         } else {
-                            req = req.header("Content-Type", "application/json")
-                                     .body(serde_json::to_string(&body).unwrap_or_default());
+                            if !has_ct {
+                                req = req.header("Content-Type", "application/json");
+                            }
+                            req = req.body(serde_json::to_string(&body).unwrap_or_default());
                         }
                     }
                     let resp = req.send().await?;

@@ -307,10 +307,12 @@ Item {
         loading = true
         var srv = normUrl(serverUrlField.text)
         serverUrlField.text = srv
+        var hdrs = authHeaders("")
+        hdrs["Content-Type"] = "application/json"
         pluginApi.httpRequest({
             method: "POST",
             url: srv + "/Users/AuthenticateByName",
-            headers: authHeaders(""),
+            headers: hdrs,
             body: { Username: usernameField.text.trim(), Pw: passwordField.text }
         }, function(r) {
             loading = false
