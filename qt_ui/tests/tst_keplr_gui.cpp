@@ -1730,7 +1730,27 @@ private slots:
                                     sendJsonResp(R"({"AccessToken":"jf-mock-tok","User":{"Id":"user-1","Name":"alice"}})");
                                 }
                             } else if (path == "/Users/user-1/Views") {
-                                sendJsonResp(R"({"Items":[{"Id":"lib-1","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies"}]})");
+                                sendJsonResp(R"({"Items":[{"Id":"lib-1","Name":"Movies","Type":"CollectionFolder","CollectionType":"movies"},{"Id":"lib-tv","Name":"Shows","Type":"CollectionFolder","CollectionType":"tvshows"}]})");
+                            } else if (path == "/Users/user-1/Items") {
+                                if (target.contains("ParentId=lib-tv") && target.contains("IncludeItemTypes=Series")) {
+                                    sendJsonResp(R"({"Items":[{"Id":"ser-1","Name":"Starlight","Type":"Series","ProductionYear":2024}],"TotalRecordCount":1})");
+                                } else {
+                                    sendJsonResp(R"({"Items":[],"TotalRecordCount":0})");
+                                }
+                            } else if (path == "/Shows/ser-1/Seasons") {
+                                sendJsonResp(R"({"Items":[{"Id":"sea-1","Name":"Season 1","Type":"Season"}]})");
+                            } else if (path == "/Shows/ser-1/Episodes") {
+                                sendJsonResp(R"({"Items":[{"Id":"ep-1","Name":"Pilot","Type":"Episode","SeriesName":"Starlight","SeriesId":"ser-1","SeasonId":"sea-1","ParentIndexNumber":1,"IndexNumber":1,"RunTimeTicks":200000000,"MediaSources":[{"Id":"ep1-ms","Container":"mp4"}]},{"Id":"ep-2","Name":"Orbit","Type":"Episode","SeriesName":"Starlight","SeriesId":"ser-1","SeasonId":"sea-1","ParentIndexNumber":1,"IndexNumber":2,"RunTimeTicks":200000000,"MediaSources":[{"Id":"ep2-ms","Container":"mp4"}]}]})");
+                            } else if (path == "/Users/user-1/Items/ep-1" || path == "/Items/ep-1/PlaybackInfo") {
+                                sendJsonResp(R"({"Id":"ep-1","Name":"Pilot","Type":"Episode","SeriesName":"Starlight","SeriesId":"ser-1","SeasonId":"sea-1","ParentIndexNumber":1,"IndexNumber":1,"RunTimeTicks":200000000,"MediaSources":[{"Id":"ep1-ms","Container":"mp4"}]})");
+                            } else if (path == "/Users/user-1/Items/ep-2" || path == "/Items/ep-2/PlaybackInfo") {
+                                sendJsonResp(R"({"Id":"ep-2","Name":"Orbit","Type":"Episode","SeriesName":"Starlight","SeriesId":"ser-1","SeasonId":"sea-1","ParentIndexNumber":1,"IndexNumber":2,"RunTimeTicks":200000000,"MediaSources":[{"Id":"ep2-ms","Container":"mp4"}]})");
+                            } else if (path == "/Items/ser-1/ThemeMedia" || path == "/Items/ep-1/ThemeMedia" || path == "/Items/ep-2/ThemeMedia") {
+                                sendJsonResp(R"({"ThemeSongsResult":{"Items":[]},"ThemeVideosResult":{"Items":[]}})");
+                            } else if (path == "/MediaSegments/ep-1" || path == "/MediaSegments/ep-2"
+                                    || path == "/Episode/ep-1/IntroSkipperSegments" || path == "/Episode/ep-1/IntroTimestamps"
+                                    || path == "/Episode/ep-2/IntroSkipperSegments" || path == "/Episode/ep-2/IntroTimestamps") {
+                                sendJsonResp("{}");
                             } else if (path == "/Users/user-1/Items/Resume" || path == "/Shows/NextUp") {
                                 sendJsonResp(R"({"Items":[]})");
                             } else if (path == "/Users/user-1/Items/Latest") {
@@ -1758,7 +1778,7 @@ private slots:
                                     + QByteArray::number(srt.size()) + "\r\nConnection: close\r\n\r\n" + srt);
                                 sock->flush();
                                 sock->disconnectFromHost();
-                            } else if (path == "/Videos/mov-1/stream" || path == "/Audio/theme-1/stream") {
+                            } else if (path == "/Videos/mov-1/stream" || path == "/Videos/ep-1/stream" || path == "/Videos/ep-2/stream" || path == "/Audio/theme-1/stream") {
                                 QFile f(m_videoPath);
                                 if (f.open(QIODevice::ReadOnly)) {
                                     const qint64 total = f.size();
@@ -1931,6 +1951,67 @@ private slots:
                 && host->property("workspaceOpen").toBool()
                 && mockThread.sessionStopped.load();
         }, 4000));
+
+        // Verify Shows library loads Series-wise (IncludeItemTypes=Series) and Episode Next/Previous switches episodes cleanly
+        jfRoot = nullptr;
+        QVERIFY(waitUntil([&]() {
+            jfRoot = findItemByName(host, QStringLiteral("jellyfinPluginRoot"));
+            return jfRoot != nullptr;
+        }, 2500));
+        QQuickItem* showsLibCard = nullptr;
+        QMetaObject::invokeMethod(jfRoot, "loadHome");
+        QVERIFY(waitUntil([&]() {
+            showsLibCard = findItemByName(host, QStringLiteral("jellyfinLibCard_1"));
+            return showsLibCard && showsLibCard->isVisible();
+        }, 3000));
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(showsLibCard));
+        QQuickItem* seriesCard = nullptr;
+        QVERIFY(waitUntil([&]() {
+            seriesCard = findItemByName(host, QStringLiteral("jellyfinGridCard_0"));
+            return jfRoot->property("libraryItems").toList().size() == 1
+                && seriesCard && seriesCard->isVisible();
+        }, 3000));
+        QCOMPARE(jfRoot->property("libraryItems").toList().first().toMap().value(QStringLiteral("itemType")).toString(), QStringLiteral("Series"));
+
+        // Open Series -> click Episode 1 details (which clears & reloads episodes) -> Play -> verify Next & Previous work!
+        QMetaObject::invokeMethod(jfRoot, "openItemDetails", Q_ARG(QVariant, QVariant::fromValue(QVariantMap{
+            {QStringLiteral("id"), QStringLiteral("ep-1")},
+            {QStringLiteral("name"), QStringLiteral("Pilot")},
+            {QStringLiteral("itemType"), QStringLiteral("Episode")},
+            {QStringLiteral("seriesId"), QStringLiteral("ser-1")},
+            {QStringLiteral("seriesName"), QStringLiteral("Starlight")},
+            {QStringLiteral("seasonId"), QStringLiteral("sea-1")}
+        })));
+        QQuickItem* epPlayBtn = nullptr;
+        QVERIFY(waitUntil([&]() {
+            epPlayBtn = findItemByName(host, QStringLiteral("jellyfinPlayBtn"));
+            return jfRoot->property("detailItem").toMap().value(QStringLiteral("id")).toString() == QStringLiteral("ep-1")
+                && epPlayBtn && epPlayBtn->isVisible();
+        }, 3000));
+        QTest::mouseClick(m_win, Qt::LeftButton, Qt::NoModifier, centerInWindow(epPlayBtn));
+        QVERIFY2(waitUntil([&]() {
+            const auto pb = m_backend->playback();
+            return !host->property("workspaceOpen").toBool()
+                && pb.value(QStringLiteral("playing")).toBool()
+                && pb.value(QStringLiteral("mediaTitle")).toString() == QStringLiteral("Starlight — S01E01 · Pilot")
+                && m_backend->activeQueueIndex() == 0;
+        }, 6000), qPrintable(QStringLiteral("ws=%1 play=%2 title=%3 qIdx=%4")
+            .arg(host->property("workspaceOpen").toBool())
+            .arg(m_backend->playback().value(QStringLiteral("playing")).toBool())
+            .arg(m_backend->playback().value(QStringLiteral("mediaTitle")).toString())
+            .arg(m_backend->activeQueueIndex())));
+
+        // Next -> switches to S01E02 · Orbit; Previous -> switches back to S01E01 · Pilot
+        m_backend->playNext();
+        QVERIFY(waitUntil([&]() {
+            return m_backend->activeQueueIndex() == 1
+                && m_backend->playback().value(QStringLiteral("mediaTitle")).toString() == QStringLiteral("Starlight — S01E02 · Orbit");
+        }, 6000));
+        m_backend->playPrevious();
+        QVERIFY(waitUntil([&]() {
+            return m_backend->activeQueueIndex() == 0
+                && m_backend->playback().value(QStringLiteral("mediaTitle")).toString() == QStringLiteral("Starlight — S01E01 · Pilot");
+        }, 6000));
 
         host->setProperty("workspaceOpen", false);
         mockThread.quit();

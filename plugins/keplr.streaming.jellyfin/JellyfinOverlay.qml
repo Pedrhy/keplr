@@ -89,6 +89,47 @@ Item {
         onTriggered: overlayRoot.report("progress")
     }
 
+    function probeSegmentsForItem(itemId) {
+        if (!pluginApi || !session || !itemId) return
+        var hdrs = authHeaders()
+        var collected = []
+        var pending = 3
+        function applyCollected() {
+            if (--pending > 0) return
+            if (!overlayRoot.session || overlayRoot.session.itemId !== itemId) return
+            var s2 = Object.assign({}, overlayRoot.session)
+            s2.segments = collected
+            overlayRoot.pluginApi.setSharedState(s2)
+            overlayRoot.updateActiveSegment()
+        }
+        pluginApi.httpRequest({ method: "GET", url: session.serverUrl + "/MediaSegments/" + itemId, headers: hdrs }, function(sr) {
+            if (sr.ok && sr.json && sr.json.Items) {
+                for (var i = 0; i < sr.json.Items.length; ++i) {
+                    var m = sr.json.Items[i]
+                    collected.push({ kind: String(m.Type || "Intro"), startSec: Number(m.StartTicks || 0) / 10000000.0, endSec: Number(m.EndTicks || 0) / 10000000.0 })
+                }
+            }
+            applyCollected()
+        })
+        pluginApi.httpRequest({ method: "GET", url: session.serverUrl + "/Episode/" + itemId + "/IntroSkipperSegments", headers: hdrs }, function(sr) {
+            if (sr.ok && sr.json) {
+                if (sr.json.Introduction && Number(sr.json.Introduction.IntroEnd || 0) > 0) {
+                    collected.push({ kind: "Intro", startSec: Number(sr.json.Introduction.IntroStart || 0), endSec: Number(sr.json.Introduction.IntroEnd) })
+                }
+                if (sr.json.Credits && Number(sr.json.Credits.IntroEnd || 0) > 0) {
+                    collected.push({ kind: "Outro", startSec: Number(sr.json.Credits.IntroStart || 0), endSec: Number(sr.json.Credits.IntroEnd) })
+                }
+            }
+            applyCollected()
+        })
+        pluginApi.httpRequest({ method: "GET", url: session.serverUrl + "/Episode/" + itemId + "/IntroTimestamps", headers: hdrs }, function(sr) {
+            if (sr.ok && sr.json && sr.json.Valid && Number(sr.json.IntroEnd || 0) > 0) {
+                collected.push({ kind: "Intro", startSec: Number(sr.json.IntroStart || 0), endSec: Number(sr.json.IntroEnd) })
+            }
+            applyCollected()
+        })
+    }
+
     Connections {
         target: keplr
         function onCustomQueueItemActivated(item) {
@@ -96,20 +137,30 @@ Item {
             if (overlayRoot.session.startReported) {
                 overlayRoot.report("stop", overlayRoot.lastKnownPos)
             }
+            var newId = String(item.jellyfinItemId)
             var s = Object.assign({}, overlayRoot.session)
-            s.itemId = String(item.jellyfinItemId)
-            s.mediaSourceId = String(item.mediaSourceId || item.jellyfinItemId)
+            s.itemId = newId
+            s.mediaSourceId = String(item.mediaSourceId || newId)
             s.playUrl = String(item.url || "")
             s.externalSubUrl = String(item.externalSubUrl || "")
             s.startReported = false
             s.subAttached = false
             s.segments = []
             s.nextEpisode = null
+            if (s.queue && s.queue.length > 0) {
+                for (var i = 0; i < s.queue.length; ++i) {
+                    if (String(s.queue[i].jellyfinItemId) === newId) {
+                        s.nextEpisode = (i + 1 < s.queue.length) ? s.queue[i + 1] : null
+                        break
+                    }
+                }
+            }
             overlayRoot.lastKnownPos = 0
             overlayRoot.activeSegment = null
             overlayRoot.dismissedSegmentKey = ""
             overlayRoot.upNextDismissed = false
             overlayRoot.pluginApi.setSharedState(s)
+            overlayRoot.probeSegmentsForItem(newId)
         }
         function onPlaybackChanged() {
             if (!overlayRoot.session || !overlayRoot.hasMedia) return

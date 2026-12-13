@@ -27,6 +27,7 @@ Item {
     property var heroItem: null
 
     property string activeLibraryId: ""
+    property string activeLibraryType: ""
     property string activeLibraryTitle: "All Media"
     property string searchQuery: ""
     property string activeFilter: "all"
@@ -240,6 +241,8 @@ Item {
             seriesName: String(it.SeriesName || ""),
             seriesId: seriesId,
             seasonId: String(it.SeasonId || ""),
+            seasonNum: sNum,
+            episodeNum: eNum,
             episodeCode: epCode,
             year: Number(it.ProductionYear || 0),
             officialRating: String(it.OfficialRating || ""),
@@ -429,9 +432,10 @@ Item {
         })
     }
 
-    function openLibrary(parentId, title, resetFilters) {
+    function openLibrary(parentId, title, resetFilters, libType) {
         stopTheme()
         activeLibraryId = parentId || ""
+        activeLibraryType = libType || ""
         activeLibraryTitle = title || "Browse Jellyfin"
         if (resetFilters) {
             activeFilter = "all"
@@ -446,8 +450,16 @@ Item {
         if (!connected) return
         errorMsg = ""
         loading = true
+        var isTvLib = activeLibraryType === "tvshows"
+        var isMovieLib = activeLibraryType === "movies"
+        var isBoxLib = activeLibraryType === "boxsets"
+        var useRecursive = true
+        if (activeLibraryId !== "" && !isTvLib && !isMovieLib && !isBoxLib && searchQuery === "" && activeFilter === "all") {
+            // Unclassified/folder libraries show top-level items cleanly rather than flattening nested episodes
+            useRecursive = false
+        }
         var params = [
-            "Recursive=true",
+            "Recursive=" + (useRecursive ? "true" : "false"),
             "Fields=" + encodeURIComponent("Overview,PrimaryImageAspectRatio,RunTimeTicks,UserData"),
             "Limit=100",
             "ImageTypeLimit=1",
@@ -457,10 +469,24 @@ Item {
         if (searchQuery !== "") params.push("SearchTerm=" + encodeURIComponent(searchQuery))
         if (activeFilter === "unwatched") params.push("Filters=IsUnplayed")
         else if (activeFilter === "favorites") params.push("Filters=IsFavorite")
-        else if (activeFilter === "movies") params.push("IncludeItemTypes=Movie")
-        else if (activeFilter === "series") params.push("IncludeItemTypes=Series")
-        else if (activeFilter === "collections") params.push("IncludeItemTypes=BoxSet")
-        else if (activeLibraryId === "" || searchQuery !== "") params.push("IncludeItemTypes=Movie,Series,Episode,BoxSet")
+
+        if (activeFilter === "movies") {
+            params.push("IncludeItemTypes=Movie")
+        } else if (activeFilter === "series") {
+            params.push("IncludeItemTypes=Series")
+        } else if (activeFilter === "collections") {
+            params.push("IncludeItemTypes=BoxSet")
+        } else if (searchQuery !== "") {
+            params.push("IncludeItemTypes=Movie,Series,Episode,BoxSet")
+        } else if (isTvLib) {
+            params.push("IncludeItemTypes=Series")
+        } else if (isMovieLib) {
+            params.push("IncludeItemTypes=Movie")
+        } else if (isBoxLib) {
+            params.push("IncludeItemTypes=BoxSet")
+        } else if (useRecursive) {
+            params.push("IncludeItemTypes=Movie,Series,BoxSet")
+        }
 
         if (activeSort === "name") { params.push("SortBy=SortName"); params.push("SortOrder=Ascending") }
         else if (activeSort === "year") { params.push("SortBy=ProductionYear,SortName"); params.push("SortOrder=Descending") }
@@ -481,7 +507,7 @@ Item {
     function openItemDetails(item) {
         if (!item || !item.id) return
         stopTheme()
-        viewStack = viewStack.concat([{ mode: viewMode, libId: activeLibraryId, libTitle: activeLibraryTitle }])
+        viewStack = viewStack.concat([{ mode: viewMode, libId: activeLibraryId, libTitle: activeLibraryTitle, libType: activeLibraryType }])
         errorMsg = ""
         loading = true
         var uid = cfg.userId
@@ -521,6 +547,14 @@ Item {
                     }
                 })
             } else {
+                if (norm.itemType === "Episode" && norm.seriesId !== "") {
+                    activeSeasonId = norm.seasonId || ""
+                    jfGet("/Shows/" + norm.seriesId + "/Episodes?UserId=" + uid + "&Fields=Overview,MediaSources,UserData,ImageTags", function(er) {
+                        if (er.ok && er.json && er.json.Items && detailItem && detailItem.id === norm.id) {
+                            seasonEpisodes = er.json.Items.map(normalizeItem)
+                        }
+                    })
+                }
                 jfGet("/Items/" + norm.id + "/PlaybackInfo?UserId=" + uid, function(pr) {
                     if (pr.ok && pr.json && pr.json.MediaSources && detailItem && detailItem.id === norm.id) {
                         var rawCopy = Object.assign({}, r.json)
@@ -554,6 +588,7 @@ Item {
             viewStack = viewStack.slice(0, viewStack.length - 1)
             if (prev.mode === "library") {
                 activeLibraryId = prev.libId || ""
+                activeLibraryType = prev.libType || ""
                 activeLibraryTitle = prev.libTitle || "Library"
                 viewMode = "library"
             } else {
@@ -643,11 +678,14 @@ Item {
                     SeriesName: itemObj.seriesName,
                     SeriesId: itemObj.seriesId,
                     SeasonId: itemObj.seasonId,
+                    ParentIndexNumber: itemObj.seasonNum || 0,
+                    IndexNumber: itemObj.episodeNum || 0,
                     ProductionYear: itemObj.year,
                     RunTimeTicks: itemObj.durationSec * 10000000.0,
                     MediaSources: pr.json.MediaSources,
                     UserData: { PlaybackPositionTicks: itemObj.resumeSec * 10000000.0 }
                 })
+                if (!enriched.episodeCode && itemObj.episodeCode) enriched.episodeCode = itemObj.episodeCode
             }
 
             var playSessionId = "keplr-" + Date.now()
@@ -658,94 +696,124 @@ Item {
                 : (enriched.year > 0 ? (enriched.name + " (" + enriched.year + ")") : enriched.name)
             var startAt = startSecOverride !== undefined ? startSecOverride : Number(enriched.resumeSec || 0)
 
-            // Build Season Queue for Episodes
-            var queue = []
-            var qIdx = 0
-            if (enriched.itemType === "Episode" && seasonEpisodes.length > 0) {
-                for (var i = 0; i < seasonEpisodes.length; ++i) {
-                    var ep = seasonEpisodes[i]
-                    var epInfo = buildStreamInfo(ep, playSessionId, -1, -1, chosenBitrate)
-                    var epTitle = (ep.seriesName && ep.episodeCode) ? (ep.seriesName + " — " + ep.episodeCode + " · " + ep.name) : ep.name
-                    if (ep.id === iid) qIdx = queue.length
-                    queue.push({
-                        url: ep.id === iid ? sInfo.playUrl : epInfo.playUrl,
-                        title: epTitle,
-                        startAtSec: ep.id === iid ? startAt : 0.0,
-                        jellyfinItemId: ep.id,
-                        mediaSourceId: ep.mediaSourceId || ep.id,
-                        playSessionId: playSessionId,
-                        playMethod: ep.id === iid ? sInfo.playMethod : epInfo.playMethod,
-                        externalSubUrl: ep.id === iid ? sInfo.extSubUrl : ""
-                    })
-                }
-            }
-
-            var nextEp = (queue.length > qIdx + 1) ? queue[qIdx + 1] : null
-
-            // Fetch Intro Skipper / MediaSegments cleanly (never delays video startup if server lacks plugin)
-            var segments = []
-            var segProbes = 3
-            function launchWithSegments() {
-                loading = false
-                pluginApi.playMedia({
-                    url: sInfo.playUrl,
-                    title: title,
-                    startAtSec: startAt,
-                    queue: queue,
-                    queueIndex: qIdx,
-                    sessionState: {
-                        serverUrl: srv,
-                        accessToken: cfg.accessToken,
-                        deviceId: cfg.deviceId || "keplr-desktop-jf",
-                        itemId: iid,
-                        mediaSourceId: enriched.mediaSourceId || iid,
-                        playSessionId: playSessionId,
-                        playMethod: sInfo.playMethod,
-                        playUrl: sInfo.playUrl,
-                        externalSubUrl: sInfo.extSubUrl,
-                        autoSkipIntro: Boolean(cfg.autoSkipIntro ?? false),
-                        segments: segments,
-                        nextEpisode: nextEp,
-                        startReported: false,
-                        subAttached: false
+            function continueWithEpisodeList(epSourceList) {
+                var queue = []
+                var qIdx = 0
+                var listForQueue = epSourceList
+                if ((!listForQueue || listForQueue.length === 0) && enriched.itemType !== "Episode") {
+                    var ctx = root.viewMode === "library" ? root.libraryItems : root.latestItems
+                    var filtered = []
+                    for (var k = 0; k < ctx.length; ++k) {
+                        if (ctx[k] && ctx[k].itemType !== "Series" && ctx[k].itemType !== "Folder" && ctx[k].itemType !== "BoxSet") {
+                            filtered.push(ctx[k])
+                        }
                     }
-                })
-            }
-            function finishProbe() { if (--segProbes === 0) launchWithSegments() }
-
-            // 1) Jellyfin 10.10+ /MediaSegments
-            jfGet("/MediaSegments/" + iid, function(sr) {
-                if (sr.ok && sr.json && sr.json.Items) {
-                    for (var i = 0; i < sr.json.Items.length; ++i) {
-                        var m = sr.json.Items[i]
-                        segments.push({
-                            kind: String(m.Type || "Intro"),
-                            startSec: Number(m.StartTicks || 0) / 10000000.0,
-                            endSec: Number(m.EndTicks || 0) / 10000000.0
+                    for (var m = 0; m < filtered.length; ++m) {
+                        if (filtered[m].id === iid) {
+                            listForQueue = filtered
+                            break
+                        }
+                    }
+                }
+                if (listForQueue && listForQueue.length > 0) {
+                    for (var i = 0; i < listForQueue.length; ++i) {
+                        var ep = listForQueue[i]
+                        var epInfo = buildStreamInfo(ep, playSessionId, -1, -1, chosenBitrate)
+                        var epTitle = (ep.seriesName && ep.episodeCode)
+                            ? (ep.seriesName + " — " + ep.episodeCode + " · " + ep.name)
+                            : (ep.year > 0 ? (ep.name + " (" + ep.year + ")") : ep.name)
+                        if (ep.id === iid) qIdx = queue.length
+                        queue.push({
+                            url: ep.id === iid ? sInfo.playUrl : epInfo.playUrl,
+                            title: epTitle,
+                            startAtSec: ep.id === iid ? startAt : 0.0,
+                            jellyfinItemId: ep.id,
+                            mediaSourceId: ep.mediaSourceId || ep.id,
+                            playSessionId: playSessionId,
+                            playMethod: ep.id === iid ? sInfo.playMethod : epInfo.playMethod,
+                            externalSubUrl: ep.id === iid ? sInfo.extSubUrl : epInfo.extSubUrl
                         })
                     }
                 }
-                finishProbe()
-            })
-            // 2) ConfusedPolarBear/intro-skipper v1+ (/Episode/{id}/IntroSkipperSegments)
-            jfGet("/Episode/" + iid + "/IntroSkipperSegments", function(sr) {
-                if (sr.ok && sr.json) {
-                    if (sr.json.Introduction && Number(sr.json.Introduction.IntroEnd || 0) > 0) {
-                        segments.push({ kind: "Intro", startSec: Number(sr.json.Introduction.IntroStart || 0), endSec: Number(sr.json.Introduction.IntroEnd) })
-                    }
-                    if (sr.json.Credits && Number(sr.json.Credits.IntroEnd || 0) > 0) {
-                        segments.push({ kind: "Outro", startSec: Number(sr.json.Credits.IntroStart || 0), endSec: Number(sr.json.Credits.IntroEnd) })
-                    }
+
+                var nextEp = (queue.length > qIdx + 1) ? queue[qIdx + 1] : null
+
+                // Fetch Intro Skipper / MediaSegments cleanly (never delays video startup if server lacks plugin)
+                var segments = []
+                var segProbes = 3
+                function launchWithSegments() {
+                    loading = false
+                    pluginApi.playMedia({
+                        url: sInfo.playUrl,
+                        title: title,
+                        startAtSec: startAt,
+                        queue: queue,
+                        queueIndex: qIdx,
+                        sessionState: {
+                            serverUrl: srv,
+                            accessToken: cfg.accessToken,
+                            deviceId: cfg.deviceId || "keplr-desktop-jf",
+                            itemId: iid,
+                            mediaSourceId: enriched.mediaSourceId || iid,
+                            playSessionId: playSessionId,
+                            playMethod: sInfo.playMethod,
+                            playUrl: sInfo.playUrl,
+                            externalSubUrl: sInfo.extSubUrl,
+                            autoSkipIntro: Boolean(cfg.autoSkipIntro ?? false),
+                            segments: segments,
+                            queue: queue,
+                            nextEpisode: nextEp,
+                            startReported: false,
+                            subAttached: false
+                        }
+                    })
                 }
-                finishProbe()
-            })
-            // 3) Legacy intro-skipper (/Episode/{id}/IntroTimestamps)
-            jfGet("/Episode/" + iid + "/IntroTimestamps", function(sr) {
-                if (sr.ok && sr.json && sr.json.Valid && Number(sr.json.IntroEnd || 0) > 0) {
-                    segments.push({ kind: "Intro", startSec: Number(sr.json.IntroStart || 0), endSec: Number(sr.json.IntroEnd) })
-                }
-                finishProbe()
-            })
+                function finishProbe() { if (--segProbes === 0) launchWithSegments() }
+
+                // 1) Jellyfin 10.10+ /MediaSegments
+                jfGet("/MediaSegments/" + iid, function(sr) {
+                    if (sr.ok && sr.json && sr.json.Items) {
+                        for (var i = 0; i < sr.json.Items.length; ++i) {
+                            var m = sr.json.Items[i]
+                            segments.push({
+                                kind: String(m.Type || "Intro"),
+                                startSec: Number(m.StartTicks || 0) / 10000000.0,
+                                endSec: Number(m.EndTicks || 0) / 10000000.0
+                            })
+                        }
+                    }
+                    finishProbe()
+                })
+                // 2) ConfusedPolarBear/intro-skipper v1+ (/Episode/{id}/IntroSkipperSegments)
+                jfGet("/Episode/" + iid + "/IntroSkipperSegments", function(sr) {
+                    if (sr.ok && sr.json) {
+                        if (sr.json.Introduction && Number(sr.json.Introduction.IntroEnd || 0) > 0) {
+                            segments.push({ kind: "Intro", startSec: Number(sr.json.Introduction.IntroStart || 0), endSec: Number(sr.json.Introduction.IntroEnd) })
+                        }
+                        if (sr.json.Credits && Number(sr.json.Credits.IntroEnd || 0) > 0) {
+                            segments.push({ kind: "Outro", startSec: Number(sr.json.Credits.IntroStart || 0), endSec: Number(sr.json.Credits.IntroEnd) })
+                        }
+                    }
+                    finishProbe()
+                })
+                // 3) Legacy intro-skipper (/Episode/{id}/IntroTimestamps)
+                jfGet("/Episode/" + iid + "/IntroTimestamps", function(sr) {
+                    if (sr.ok && sr.json && sr.json.Valid && Number(sr.json.IntroEnd || 0) > 0) {
+                        segments.push({ kind: "Intro", startSec: Number(sr.json.IntroStart || 0), endSec: Number(sr.json.IntroEnd) })
+                    }
+                    finishProbe()
+                })
+            }
+
+            if (enriched.itemType === "Episode" && enriched.seriesId !== "") {
+                jfGet("/Shows/" + enriched.seriesId + "/Episodes?UserId=" + uid + "&Fields=Overview,MediaSources,UserData,ImageTags", function(er) {
+                    var eps = (er.ok && er.json && er.json.Items) ? er.json.Items.map(normalizeItem) : seasonEpisodes
+                    if (eps && eps.length > 0) seasonEpisodes = eps
+                    continueWithEpisodeList(eps)
+                })
+            } else {
+                continueWithEpisodeList(enriched.itemType === "Episode" ? seasonEpisodes : [])
+            }
         })
     }
 
@@ -1054,7 +1122,7 @@ Item {
                                 KeplrIcon { name: "folder"; size: 16; iconColor: KeplrTheme.accentPrimary }
                                 Text { Layout.fillWidth: true; text: modelData.name; color: KeplrTheme.textPrimary; font.pixelSize: 13; font.bold: true; elide: Text.ElideRight }
                             }
-                            MouseArea { id: lm; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.openLibrary(modelData.id, modelData.name, true) }
+                            MouseArea { id: lm; objectName: "jellyfinLibCard_" + index; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.openLibrary(modelData.id, modelData.name, true, modelData.collectionType) }
                         }
                     }
                 }
