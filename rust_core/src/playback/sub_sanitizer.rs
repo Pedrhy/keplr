@@ -310,11 +310,29 @@ fn cache_key(media_path: &str, file_len: u64, sub_order_idx: usize, codec: &str)
     hex::encode(h.finalize())
 }
 
-pub fn sanitized_subs_dir(paths: &AppPaths) -> PathBuf {
-    paths.cache_dir.join("sanitized_subs")
+pub fn sanitized_subs_dir(_paths: &AppPaths) -> PathBuf {
+    temp_subs_dir()
 }
 
-/// Checks an embedded subtitle track (or large external `.srt`) for corrupted drawing floods.
+pub fn temp_subs_dir() -> PathBuf {
+    std::env::temp_dir().join("keplr_subs")
+}
+
+/// Removes all temporary sanitized subtitle files in `%TEMP%/keplr_subs` and any legacy
+/// `sanitized_subs` cache folder inside Keplr's app data directory.
+pub fn cleanup_temp_subs_dir(paths: &AppPaths) {
+    let tmp = temp_subs_dir();
+    if tmp.is_dir() {
+        let _ = fs::remove_dir_all(&tmp);
+    }
+    let legacy = paths.cache_dir.join("sanitized_subs");
+    if legacy.is_dir() {
+        let _ = fs::remove_dir_all(&legacy);
+    }
+}
+
+/// Checks an embedded subtitle track for corrupted drawing floods, writing any temporary
+/// replacement file strictly inside OS `%TEMP%/keplr_subs` (zero persistent cache in Keplr's folder).
 /// Returns `Ok(Some(clean_path))` when a sanitized replacement should be loaded via `sub-add`,
 /// or `Ok(None)` when the original track is clean or cannot be inspected.
 pub fn prepare_sanitized_subtitle(
@@ -323,7 +341,7 @@ pub fn prepare_sanitized_subtitle(
     codec: &str,
     strip_ass_drawings: bool,
     configured_ffmpeg: &str,
-    paths: &AppPaths,
+    _paths: &AppPaths,
 ) -> anyhow::Result<Option<PathBuf>> {
     let is_ass = matches!(codec, "ass" | "ssa");
     let is_srt = matches!(codec, "subrip" | "srt");
@@ -337,7 +355,7 @@ pub fn prepare_sanitized_subtitle(
         return Ok(None);
     }
 
-    let cache_dir = sanitized_subs_dir(paths);
+    let cache_dir = temp_subs_dir();
     let _ = fs::create_dir_all(&cache_dir);
 
     let key = cache_key(
@@ -348,11 +366,7 @@ pub fn prepare_sanitized_subtitle(
     );
     let ext = if is_ass { "ass" } else { "srt" };
     let clean_path = cache_dir.join(format!("{key}.{ext}"));
-    let clean_marker = cache_dir.join(format!("{key}.clean"));
 
-    if clean_marker.is_file() {
-        return Ok(None);
-    }
     if clean_path.is_file() {
         return Ok(Some(clean_path));
     }
@@ -402,7 +416,7 @@ pub fn prepare_sanitized_subtitle(
     if report.should_replace && report.kept_cues > 0 {
         fs::write(&clean_path, report.output.as_bytes())?;
         tracing::info!(
-            "Sanitized subtitle track 0:s:{} (dropped {} drawing cues, deduped {}, capped {}, kept {} cues)",
+            "Sanitized subtitle track 0:s:{} into temp (dropped {} drawing cues, deduped {}, capped {}, kept {} cues)",
             sub_order_idx,
             report.dropped_drawing_cues,
             report.deduped_cues,
@@ -412,19 +426,19 @@ pub fn prepare_sanitized_subtitle(
         return Ok(Some(clean_path));
     }
 
-    let _ = fs::write(&clean_marker, b"ok");
     Ok(None)
 }
 
-/// Checks an external `.srt` / `.ass` subtitle file directly in Rust (without FFmpeg).
+/// Checks an external `.srt` / `.ass` subtitle file directly in Rust (without FFmpeg),
+/// storing any repaired file only as a temporary file in OS `%TEMP%/keplr_subs`.
 pub fn prepare_sanitized_external_subtitle(
     sub_path: &str,
     codec: &str,
     strip_ass_drawings: bool,
-    paths: &AppPaths,
+    _paths: &AppPaths,
 ) -> anyhow::Result<Option<PathBuf>> {
     let p = Path::new(sub_path);
-    let cache_dir = sanitized_subs_dir(paths);
+    let cache_dir = temp_subs_dir();
     if p.starts_with(&cache_dir) {
         return Ok(None);
     }
@@ -448,11 +462,7 @@ pub fn prepare_sanitized_external_subtitle(
     let key = cache_key(sub_path, meta.len(), usize::MAX, if is_ass && strip_ass_drawings { "ext-ass-strip" } else { "ext" });
     let ext = if is_ass { "ass" } else { "srt" };
     let clean_path = cache_dir.join(format!("{key}.{ext}"));
-    let clean_marker = cache_dir.join(format!("{key}.clean"));
 
-    if clean_marker.is_file() {
-        return Ok(None);
-    }
     if clean_path.is_file() {
         return Ok(Some(clean_path));
     }
@@ -468,6 +478,5 @@ pub fn prepare_sanitized_external_subtitle(
         fs::write(&clean_path, report.output.as_bytes())?;
         return Ok(Some(clean_path));
     }
-    let _ = fs::write(&clean_marker, b"ok");
     Ok(None)
 }

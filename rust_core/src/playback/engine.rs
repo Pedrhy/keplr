@@ -3,7 +3,9 @@ use crate::database::Database;
 use crate::events::EventBus;
 use crate::playback::ffi::*;
 use crate::playback::stats::{HistoryEntry, MediaTrack, PlaybackState, PlaybackStats};
-use crate::playback::sub_sanitizer::{prepare_sanitized_external_subtitle, prepare_sanitized_subtitle, sanitized_subs_dir};
+use crate::playback::sub_sanitizer::{
+    cleanup_temp_subs_dir, prepare_sanitized_external_subtitle, prepare_sanitized_subtitle, temp_subs_dir,
+};
 use crate::settings::SettingsStore;
 use anyhow::Result;
 use chrono::Utc;
@@ -152,6 +154,7 @@ pub struct MpvEngine {
     pending_start_sec: Arc<Mutex<f64>>,
     pending_autoplay: Arc<Mutex<Option<bool>>>,
     external_sub_files: Arc<Mutex<HashMap<i64, String>>>,
+    raw_sub_order: Arc<Mutex<HashMap<i64, usize>>>,
     sub_sanitize_state: Arc<Mutex<HashMap<(String, i64), Option<PathBuf>>>>,
     running: Arc<AtomicBool>,
     event_thread: Mutex<Option<JoinHandle<()>>>,
@@ -335,6 +338,7 @@ impl MpvEngine {
             pending_start_sec: Arc::new(Mutex::new(-1.0)),
             pending_autoplay: Arc::new(Mutex::new(None)),
             external_sub_files: Arc::new(Mutex::new(HashMap::new())),
+            raw_sub_order: Arc::new(Mutex::new(HashMap::new())),
             sub_sanitize_state: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(AtomicBool::new(true)),
             event_thread: Mutex::new(None),
@@ -346,6 +350,8 @@ impl MpvEngine {
 
         engine.observe_all_properties();
         engine.apply_settings();
+
+        cleanup_temp_subs_dir(&engine.paths);
 
         let weak = Arc::downgrade(&engine);
         let handle = std::thread::Builder::new()
@@ -371,6 +377,24 @@ impl MpvEngine {
                 let _ = handle.join();
             }
             unsafe { mpv_terminate_destroy(self.mpv.0) };
+            self.clear_sanitized_sub_state();
+            cleanup_temp_subs_dir(&self.paths);
+        }
+    }
+
+    fn clear_sanitized_sub_state(&self) {
+        if let Ok(mut map) = self.sub_sanitize_state.lock() {
+            for (_, path_opt) in map.drain() {
+                if let Some(p) = path_opt {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        if let Ok(mut ef) = self.external_sub_files.lock() {
+            ef.clear();
+        }
+        if let Ok(mut ro) = self.raw_sub_order.lock() {
+            ro.clear();
         }
     }
 
@@ -740,6 +764,67 @@ impl MpvEngine {
                         }
                     }
                 }
+                let mut raw_order_map: HashMap<i64, usize> = HashMap::new();
+                let mut embedded_idx = 0usize;
+                for t in &sub {
+                    if !t.external {
+                        raw_order_map.insert(t.id, embedded_idx);
+                        embedded_idx += 1;
+                    }
+                }
+                if let Ok(mut ro) = self.raw_sub_order.lock() {
+                    *ro = raw_order_map;
+                }
+
+                let cur_path = self.state.read().map(|st| st.current_path.clone()).unwrap_or_default();
+                let mut replaced_orig_to_clean: Vec<(i64, i64)> = Vec::new();
+                if !cur_path.is_empty() {
+                    if let Ok(map) = self.sub_sanitize_state.lock() {
+                        for ((p, orig_id), clean_opt) in map.iter() {
+                            if p == &cur_path {
+                                if let Some(clean_path) = clean_opt {
+                                    let clean_str = clean_path.to_string_lossy();
+                                    if let Some((&clean_id, _)) = ext_files
+                                        .iter()
+                                        .find(|(_, ef)| ef.eq_ignore_ascii_case(clean_str.as_ref()) || Path::new(ef) == clean_path.as_path())
+                                    {
+                                        replaced_orig_to_clean.push((*orig_id, clean_id));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !replaced_orig_to_clean.is_empty() {
+                    let mut remove_clean_ids: Vec<i64> = Vec::with_capacity(replaced_orig_to_clean.len());
+                    for (orig_id, clean_id) in replaced_orig_to_clean {
+                        let orig_pos = sub.iter().position(|t| t.id == orig_id);
+                        let clean_pos = sub.iter().position(|t| t.id == clean_id);
+                        if let (Some(oi), Some(ci)) = (orig_pos, clean_pos) {
+                            let orig_tr = sub[oi].clone();
+                            let mut merged = sub[ci].clone();
+                            if !orig_tr.title.is_empty() {
+                                merged.title = orig_tr.title;
+                            }
+                            if !orig_tr.lang.is_empty() {
+                                merged.lang = orig_tr.lang;
+                            }
+                            if !orig_tr.codec.is_empty() {
+                                merged.codec = orig_tr.codec;
+                            }
+                            merged.default_track = orig_tr.default_track;
+                            merged.external = orig_tr.external;
+                            sub[oi] = merged;
+                            remove_clean_ids.push(clean_id);
+                        }
+                    }
+                    if !remove_clean_ids.is_empty() {
+                        // Keep only the in-place merged slots (remove the appended tail copy)
+                        let mut seen_clean: std::collections::HashSet<i64> = std::collections::HashSet::new();
+                        sub.retain(|t| !remove_clean_ids.contains(&t.id) || seen_clean.insert(t.id));
+                    }
+                }
+
                 if let Ok(mut ef) = self.external_sub_files.lock() {
                     *ef = ext_files;
                 }
@@ -942,12 +1027,7 @@ impl MpvEngine {
         }
         *self.pending_start_sec.lock().unwrap() = start;
         *self.pending_autoplay.lock().unwrap() = Some(autoplay);
-        if let Ok(mut map) = self.sub_sanitize_state.lock() {
-            map.clear();
-        }
-        if let Ok(mut ef) = self.external_sub_files.lock() {
-            ef.clear();
-        }
+        self.clear_sanitized_sub_state();
 
         command_async(self.mpv.0, &["set", "pause", if autoplay { "no" } else { "yes" }])
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -974,13 +1054,8 @@ impl MpvEngine {
         self.save_current_resume();
         *self.pending_autoplay.lock().unwrap() = None;
         *self.pending_start_sec.lock().unwrap() = -1.0;
-        if let Ok(mut map) = self.sub_sanitize_state.lock() {
-            map.clear();
-        }
-        if let Ok(mut ef) = self.external_sub_files.lock() {
-            ef.clear();
-        }
         command_async(self.mpv.0, &["stop"]).map_err(|e| anyhow::anyhow!(e))?;
+        self.clear_sanitized_sub_state();
         if let Ok(mut st) = self.state.write() {
             st.has_media = false;
             st.playing = false;
@@ -1099,16 +1174,13 @@ impl MpvEngine {
             return;
         };
         let codec_lower = active_tr.codec.to_ascii_lowercase();
-        let ext_file = if active_tr.external {
-            self.external_sub_files
-                .lock()
-                .ok()
-                .and_then(|m| m.get(&active_sid).cloned())
-        } else {
-            None
-        };
+        let ext_file = self
+            .external_sub_files
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&active_sid).cloned());
 
-        let cache_dir = sanitized_subs_dir(&self.paths);
+        let cache_dir = temp_subs_dir();
         if let Some(ref ef) = ext_file {
             if Path::new(ef).starts_with(&cache_dir) {
                 return;
@@ -1152,8 +1224,10 @@ impl MpvEngine {
             return;
         }
 
-        let sub_order_idx = if active_tr.external {
+        let sub_order_idx = if ext_file.is_some() || active_tr.external {
             0usize
+        } else if let Some(idx) = self.raw_sub_order.lock().ok().and_then(|m| m.get(&active_sid).copied()) {
+            idx
         } else {
             tracks
                 .iter()
@@ -1162,6 +1236,8 @@ impl MpvEngine {
                 .count()
         };
 
+        let orig_title = active_tr.title.clone();
+        let orig_lang = active_tr.lang.clone();
         let strip_ass = self.settings.get_str("subtitles.assOverride", "strip") == "strip";
         let ffmpeg_cfg = self.settings.get_str("advanced.ffmpegPath", "");
         let weak = Arc::downgrade(self);
@@ -1205,7 +1281,17 @@ impl MpvEngine {
                         if let Some(id) = existing_id {
                             let _ = set_property_i64(engine.mpv.0, "sid", id);
                         } else {
-                            let _ = command_async(engine.mpv.0, &["sub-add", &clean_str, "select"]);
+                            let mut args = vec!["sub-add", &clean_str, "select"];
+                            if !orig_title.is_empty() {
+                                args.push(&orig_title);
+                                if !orig_lang.is_empty() {
+                                    args.push(&orig_lang);
+                                }
+                            } else if !orig_lang.is_empty() {
+                                args.push("");
+                                args.push(&orig_lang);
+                            }
+                            let _ = command_async(engine.mpv.0, &args);
                         }
                         engine.show_osd("Optimized heavy subtitle track", 2000);
                     }

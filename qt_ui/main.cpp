@@ -61,7 +61,7 @@ int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("Keplr"));
     app.setOrganizationName(QStringLiteral("Keplr"));
-    app.setApplicationVersion(QStringLiteral("1.0.1"));
+    app.setApplicationVersion(QStringLiteral("1.0.2"));
     app.setWindowIcon(QIcon(QStringLiteral(":/qt/qml/KeplrUI/assets/icons/icon.png")));
 
     QQuickStyle::setStyle(QStringLiteral("Basic"));
