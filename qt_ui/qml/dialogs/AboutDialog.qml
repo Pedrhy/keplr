@@ -44,7 +44,7 @@ Window {
                     font.letterSpacing: 1.4
                 }
                 Text {
-                    text: "Version 1.0.0 — Native Desktop Media Architecture"
+                    text: "Version 1.0.1 — Native Desktop Media Architecture"
                     color: keplr.theme.accentPrimary ?? "#3B82F6"
                     font.pixelSize: 12
                 }

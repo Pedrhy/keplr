@@ -1,5 +1,5 @@
 #define AppName "Keplr"
-#define AppVersion "1.0.0"
+#define AppVersion "1.0.1"
 #define AppPublisher "Keplr Contributors"
 #define AppURL "https://github.com/keplr-player/keplr"
 #define AppExeName "keplr.exe"
