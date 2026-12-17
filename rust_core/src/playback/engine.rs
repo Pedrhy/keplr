@@ -3,14 +3,16 @@ use crate::database::Database;
 use crate::events::EventBus;
 use crate::playback::ffi::*;
 use crate::playback::stats::{HistoryEntry, MediaTrack, PlaybackState, PlaybackStats};
+use crate::playback::sub_sanitizer::{prepare_sanitized_external_subtitle, prepare_sanitized_subtitle, sanitized_subs_dir};
 use crate::settings::SettingsStore;
 use anyhow::Result;
 use chrono::Utc;
 use rusqlite::params;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::raw::c_int;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
@@ -149,6 +151,8 @@ pub struct MpvEngine {
     title_override: Arc<RwLock<String>>,
     pending_start_sec: Arc<Mutex<f64>>,
     pending_autoplay: Arc<Mutex<Option<bool>>>,
+    external_sub_files: Arc<Mutex<HashMap<i64, String>>>,
+    sub_sanitize_state: Arc<Mutex<HashMap<(String, i64), Option<PathBuf>>>>,
     running: Arc<AtomicBool>,
     event_thread: Mutex<Option<JoinHandle<()>>>,
     db: Database,
@@ -330,6 +334,8 @@ impl MpvEngine {
             title_override: Arc::new(RwLock::new(String::new())),
             pending_start_sec: Arc::new(Mutex::new(-1.0)),
             pending_autoplay: Arc::new(Mutex::new(None)),
+            external_sub_files: Arc::new(Mutex::new(HashMap::new())),
+            sub_sanitize_state: Arc::new(Mutex::new(HashMap::new())),
             running: Arc::new(AtomicBool::new(true)),
             event_thread: Mutex::new(None),
             db,
@@ -543,6 +549,9 @@ impl MpvEngine {
                         if stat_chg {
                             stats_dirty = true;
                         }
+                        if matches!(id, ObsId::TrackList | ObsId::Sid) {
+                            engine.maybe_sanitize_active_subtitle();
+                        }
                     }
                 }
                 _ => {}
@@ -681,11 +690,18 @@ impl MpvEngine {
                 let mut active_sid = 0;
                 let mut active_sr = 0i64;
                 let mut active_ch = String::new();
+                let mut ext_files: HashMap<i64, String> = HashMap::new();
                 if let Some(arr) = json.as_array() {
                     for item in arr {
                         let kind = item.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
                         let id = item.get("id").and_then(|v| v.as_i64()).unwrap_or(0);
                         let selected = item.get("selected").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let external = item.get("external").and_then(|v| v.as_bool()).unwrap_or(false);
+                        if kind == "sub" && external {
+                            if let Some(ext_fn) = item.get("external-filename").and_then(|v| v.as_str()) {
+                                ext_files.insert(id, ext_fn.to_string());
+                            }
+                        }
                         let tr = MediaTrack {
                             id,
                             kind: kind.clone(),
@@ -693,7 +709,7 @@ impl MpvEngine {
                             lang: item.get("lang").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                             codec: item.get("codec").and_then(|v| v.as_str()).unwrap_or("").to_string(),
                             selected,
-                            external: item.get("external").and_then(|v| v.as_bool()).unwrap_or(false),
+                            external,
                             default_track: item.get("default").and_then(|v| v.as_bool()).unwrap_or(false),
                         };
                         match kind.as_str() {
@@ -723,6 +739,9 @@ impl MpvEngine {
                             s.audio_channels = active_ch;
                         }
                     }
+                }
+                if let Ok(mut ef) = self.external_sub_files.lock() {
+                    *ef = ext_files;
                 }
                 if let Ok(mut st) = self.state.write() {
                     st.audio_tracks = audio;
@@ -923,6 +942,12 @@ impl MpvEngine {
         }
         *self.pending_start_sec.lock().unwrap() = start;
         *self.pending_autoplay.lock().unwrap() = Some(autoplay);
+        if let Ok(mut map) = self.sub_sanitize_state.lock() {
+            map.clear();
+        }
+        if let Ok(mut ef) = self.external_sub_files.lock() {
+            ef.clear();
+        }
 
         command_async(self.mpv.0, &["set", "pause", if autoplay { "no" } else { "yes" }])
             .map_err(|e| anyhow::anyhow!(e))?;
@@ -949,6 +974,12 @@ impl MpvEngine {
         self.save_current_resume();
         *self.pending_autoplay.lock().unwrap() = None;
         *self.pending_start_sec.lock().unwrap() = -1.0;
+        if let Ok(mut map) = self.sub_sanitize_state.lock() {
+            map.clear();
+        }
+        if let Ok(mut ef) = self.external_sub_files.lock() {
+            ef.clear();
+        }
         command_async(self.mpv.0, &["stop"]).map_err(|e| anyhow::anyhow!(e))?;
         if let Ok(mut st) = self.state.write() {
             st.has_media = false;
@@ -1049,6 +1080,137 @@ impl MpvEngine {
 
     pub fn add_external_subtitle(&self, path: &str) -> Result<()> {
         command_sync(self.mpv.0, &["sub-add", path, "select"]).map_err(|e| anyhow::anyhow!(e))
+    }
+
+    /// Background non-blocking check for bloated/corrupted SRT/ASS subtitle tracks (such as ASS vector
+    /// drawings exported to SubRip without `\p1`) that would otherwise freeze libass rendering.
+    pub fn maybe_sanitize_active_subtitle(self: &Arc<Self>) {
+        let (media_path, active_sid, tracks) = match self.state.read() {
+            Ok(st) => {
+                if !st.has_media || st.active_subtitle_track <= 0 || st.current_path.is_empty() {
+                    return;
+                }
+                (st.current_path.clone(), st.active_subtitle_track, st.subtitle_tracks.clone())
+            }
+            Err(_) => return,
+        };
+
+        let Some(active_tr) = tracks.iter().find(|t| t.id == active_sid).cloned() else {
+            return;
+        };
+        let codec_lower = active_tr.codec.to_ascii_lowercase();
+        let ext_file = if active_tr.external {
+            self.external_sub_files
+                .lock()
+                .ok()
+                .and_then(|m| m.get(&active_sid).cloned())
+        } else {
+            None
+        };
+
+        let cache_dir = sanitized_subs_dir(&self.paths);
+        if let Some(ref ef) = ext_file {
+            if Path::new(ef).starts_with(&cache_dir) {
+                return;
+            }
+        }
+
+        let is_supported = matches!(codec_lower.as_str(), "subrip" | "srt" | "ass" | "ssa")
+            || ext_file
+                .as_deref()
+                .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
+                .map(|e| matches!(e.to_ascii_lowercase().as_str(), "srt" | "ass" | "ssa"))
+                .unwrap_or(false);
+        if !is_supported {
+            return;
+        }
+        if !active_tr.external && !Path::new(&media_path).is_file() {
+            return;
+        }
+
+        let key = (media_path.clone(), active_sid);
+        if let Ok(mut map) = self.sub_sanitize_state.lock() {
+            if let Some(cached) = map.get(&key) {
+                if let Some(clean_path) = cached {
+                    let clean_str = clean_path.to_string_lossy().into_owned();
+                    let existing_id = self.external_sub_files.lock().ok().and_then(|ef| {
+                        ef.iter()
+                            .find(|(_, p)| p.eq_ignore_ascii_case(&clean_str))
+                            .map(|(id, _)| *id)
+                    });
+                    if let Some(id) = existing_id {
+                        let _ = set_property_i64(self.mpv.0, "sid", id);
+                    } else {
+                        let _ = command_async(self.mpv.0, &["sub-add", &clean_str, "select"]);
+                    }
+                }
+                return;
+            }
+            // Mark in-flight (`None`) so duplicate TrackList/Sid events don't spawn parallel FFmpeg runs
+            map.insert(key.clone(), None);
+        } else {
+            return;
+        }
+
+        let sub_order_idx = if active_tr.external {
+            0usize
+        } else {
+            tracks
+                .iter()
+                .take_while(|t| t.id != active_sid)
+                .filter(|t| !t.external)
+                .count()
+        };
+
+        let strip_ass = self.settings.get_str("subtitles.assOverride", "strip") == "strip";
+        let ffmpeg_cfg = self.settings.get_str("advanced.ffmpegPath", "");
+        let weak = Arc::downgrade(self);
+        let _ = std::thread::Builder::new()
+            .name("keplr-sub-sanitize".into())
+            .spawn(move || {
+                let Some(engine) = weak.upgrade() else { return };
+                let res = if let Some(ref ef) = ext_file {
+                    prepare_sanitized_external_subtitle(ef, &codec_lower, strip_ass, &engine.paths)
+                } else {
+                    prepare_sanitized_subtitle(
+                        &media_path,
+                        sub_order_idx,
+                        &codec_lower,
+                        strip_ass,
+                        &ffmpeg_cfg,
+                        &engine.paths,
+                    )
+                };
+
+                if let Ok(Some(clean_path)) = res {
+                    let clean_str = clean_path.to_string_lossy().into_owned();
+                    if let Ok(mut map) = engine.sub_sanitize_state.lock() {
+                        map.insert(key, Some(clean_path));
+                    }
+                    let still_on_same = engine
+                        .state
+                        .read()
+                        .map(|st| {
+                            st.has_media
+                                && st.current_path == media_path
+                                && st.active_subtitle_track == active_sid
+                        })
+                        .unwrap_or(false);
+                    if still_on_same {
+                        let existing_id = engine.external_sub_files.lock().ok().and_then(|ef| {
+                            ef.iter()
+                                .find(|(_, p)| p.eq_ignore_ascii_case(&clean_str))
+                                .map(|(id, _)| *id)
+                        });
+                        if let Some(id) = existing_id {
+                            let _ = set_property_i64(engine.mpv.0, "sid", id);
+                        } else {
+                            let _ = command_async(engine.mpv.0, &["sub-add", &clean_str, "select"]);
+                        }
+                        engine.show_osd("Optimized heavy subtitle track", 2000);
+                    }
+                }
+            });
     }
 
     pub fn set_subtitle_delay(&self, sec: f64) -> Result<()> {

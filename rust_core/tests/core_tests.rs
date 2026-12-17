@@ -351,3 +351,56 @@ fn test_settings_themes_shortcuts_equalizer_and_plugins() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_subtitle_drawing_flood_sanitizer() {
+    use keplr_core::playback::sub_sanitizer::{sanitize_ass_text, sanitize_srt_text};
+
+    // Build an SRT payload matching the real-world broken ASS-to-SRT conversion:
+    // 250 huge 30KB raw coordinate drawing blocks + BSOD filler + color shadow duplicates + actual dialogue
+    let draw_coords = "m 729.91 70.99 b 729.91 71.66 729.91 72.32 729.91 72.99 ".repeat(400);
+    let mut heavy_srt = String::new();
+    let mut idx = 1usize;
+    for i in 0..250 {
+        heavy_srt.push_str(&format!(
+            "{idx}\n00:12:27,970 --> 00:12:32,980\n<font face=\"Angie-Bold\" size=\"66\"><b>{{\\an7}}<font color=\"#{:06x}\">{draw_coords}\\p0</font></b></font>\n\n",
+            0x10101 + i
+        ));
+        idx += 1;
+    }
+    heavy_srt.push_str(&format!(
+        "{idx}\n00:12:27,970 --> 00:12:32,980\n<font face=\"BSOD\">bbbbbbbbbbbbbbbb</font>\n\n"
+    ));
+    idx += 1;
+    heavy_srt.push_str(&format!(
+        "{idx}\n00:12:27,970 --> 00:12:32,980\n<font color=\"#f6f3f1\">Declassified Information</font>\n\n"
+    ));
+    idx += 1;
+    heavy_srt.push_str(&format!(
+        "{idx}\n00:12:27,970 --> 00:12:32,980\n<font color=\"#e0e0e0\">Eldian \"demons\" are made to wear armbands.</font>\n\n"
+    ));
+
+    let rep = sanitize_srt_text(&heavy_srt);
+    assert!(rep.should_replace);
+    assert_eq!(rep.dropped_drawing_cues, 251);
+    assert_eq!(rep.kept_cues, 2);
+    assert!(rep.output.contains("Declassified Information"));
+    assert!(rep.output.contains("Eldian \"demons\""));
+    assert!(!rep.output.contains("729.91"));
+
+    // Normal clean SRT should remain completely untouched (`should_replace == false`)
+    let clean_srt = "1\n00:00:01,000 --> 00:00:04,000\nHello world!\n\n2\n00:00:05,000 --> 00:00:08,000\nSecond line.\n";
+    let clean_rep = sanitize_srt_text(clean_srt);
+    assert!(!clean_rep.should_replace);
+    assert_eq!(clean_rep.kept_cues, 2);
+
+    // ASS payload with `\p1` vector drawings gets sanitized when `strip_ass_drawings == true`
+    let heavy_ass = format!(
+        "[Script Info]\nScriptType: v4.00+\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\nDialogue: 0,0:12:27.97,0:12:32.98,Default,,0,0,0,,{{\\p1}}{draw_coords}{{\\p0}}\nDialogue: 0,0:12:27.97,0:12:32.98,Default,,0,0,0,,Normal dialogue survives\n"
+    );
+    let ass_rep = sanitize_ass_text(&heavy_ass, true);
+    assert!(ass_rep.should_replace);
+    assert_eq!(ass_rep.dropped_drawing_cues, 1);
+    assert_eq!(ass_rep.kept_cues, 1);
+    assert!(ass_rep.output.contains("Normal dialogue survives"));
+}
